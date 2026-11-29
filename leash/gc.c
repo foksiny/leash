@@ -3153,13 +3153,14 @@ static uint32_t gc_class_index(uint32_t cell) {
 /* ===== Object header (16 bytes, immediately before the payload) ===== */
 struct gc_cell {
     size_t size;      /* requested payload size */
-    uint32_t flags;   /* FLAG_MARKED | FLAG_ATOMIC | CELL_IN_USE */
-    uint32_t _pad;
+    uint32_t flags;   /* FLAG_MARKED | FLAG_ATOMIC | CELL_IN_USE | CELL_STR */
+    uint32_t str_cap; /* string capacity when CELL_STR is set (header pad) */
 };
 
 #define FLAG_MARKED   0x01U
 #define FLAG_ATOMIC   0x02U
 #define CELL_IN_USE   0x04U
+#define CELL_STR      0x80000000U  /* payload is a length-prefixed GC string */
 
 /* ===== Slab (lives at the start of its own page-aligned mapping) ===== */
 struct gc_slab {
@@ -3269,7 +3270,9 @@ static int gc_atomic_load(volatile int* p) {
 #ifdef _WIN32
     return (int)InterlockedCompareExchange((volatile LONG*)p, 0, 0);
 #else
-    return __sync_fetch_and_add(p, 0);
+    /* A quiescence probe only needs a current-ish value: plain acquire
+       load is enough and avoids a locked xadd on every allocation. */
+    return __atomic_load_n(p, __ATOMIC_ACQUIRE);
 #endif
 }
 
@@ -3385,14 +3388,22 @@ static void gc_page_dir_grow(void) {
     free(old);
 }
 
+static uintptr_t gc_pd_last_key = 0;
+static uintptr_t gc_pd_last_owner = 0;
+
 static uintptr_t gc_page_dir_find(uintptr_t key) {
+    if (key != 0 && key == gc_pd_last_key) return gc_pd_last_owner;
     size_t cap = gc.page_dir_cap;
     if (cap == 0) return 0;
     size_t idx = gc_page_hash(key);
     for (size_t probe = 0; probe < cap; probe++) {
         const struct gc_page_slot* s = &gc.page_dir[(idx + probe) & (cap - 1)];
         if (s->key == 0) return 0;
-        if (s->key == key) return s->owner;
+        if (s->key == key) {
+            gc_pd_last_key = key;
+            gc_pd_last_owner = s->owner;
+            return s->owner;
+        }
     }
     return 0;
 }
@@ -3407,6 +3418,7 @@ static void gc_page_dir_tombstone(uintptr_t key) {
         if (s->key == key) {
             s->key = PAGE_DIR_TOMBSTONE;
             s->owner = 0;
+            if (key == gc_pd_last_key) gc_pd_last_key = 0;
             return;
         }
     }
@@ -4041,7 +4053,7 @@ static void gc_sweep(void) {
             struct gc_cell* c = (struct gc_cell*)p;
             if (!(c->flags & CELL_IN_USE)) continue;
             if (c->flags & FLAG_MARKED) {
-                c->flags = CELL_IN_USE | (c->flags & FLAG_ATOMIC);
+                c->flags &= ~FLAG_MARKED;
                 live++;
                 continue;
             }
@@ -4068,7 +4080,7 @@ static void gc_sweep(void) {
             gc_free_large_payload(L->payload); /* removes entry i */
             continue;
         }
-        c->flags = CELL_IN_USE | (c->flags & FLAG_ATOMIC);
+        c->flags &= ~FLAG_MARKED;
         i++;
     }
 
@@ -4203,6 +4215,14 @@ void* leash_gc_alloc_string_cap(size_t len, size_t cap) {
     void* payload = leash_gc_malloc_ex(8 + cap + 1, FLAG_ATOMIC);
     uint64_t* hdr = (uint64_t*)payload;
     *hdr = (uint64_t)len;
+    struct gc_cell* sc = (struct gc_cell*)((char*)payload - CELL_HDR);
+    if (cap <= UINT32_MAX) {
+        sc->flags |= CELL_STR;
+        sc->str_cap = (uint32_t)cap;
+    } else {
+        sc->flags &= ~CELL_STR;   /* fall back to the safe strlen path */
+        sc->str_cap = 0;
+    }
     char* data = (char*)payload + 8;
     data[len] = '\0';
     return (void*)data;
@@ -4212,25 +4232,25 @@ void* leash_gc_alloc_string(size_t len) {
     return leash_gc_alloc_string_cap(len, len);
 }
 
-/* O(1) byte length: GC strings carry len in 8B prefix, so reading it
- * avoids an O(n) strlen scan. Literals (rodata) and FFI strings have
- * no prefix and fall back to strlen.
- * The lookup is taken under the GC lock so concurrent page-dir growth
- * cannot race the probe (the lock is free on the single-thread path). */
+/* O(1) byte length: GC strings carry len in an 8B prefix and their cell
+ * header is adjacent, so no page-directory lookup is needed. Literals
+ * (rodata) and FFI strings have no prefix and fall back to strlen.
+ * The probe runs under the GC lock, which is free on the single-thread path. */
 int64_t leash_str_bsize(const char* s) {
     if (!s) return 0;
-    /* Try prefix path: s-8 must be start of a GC payload. */
-    if ((uintptr_t)s >= 8) {
+    uintptr_t a = (uintptr_t)s;
+    /* A GC string's cell header sits 24 bytes before the data pointer
+     * (16B header + 8B length prefix).
+     * Stay inside one page so an arbitrary literal / FFI pointer never
+     * reads across an unmapped boundary. */
+    if (a >= CELL_HDR + 8 &&
+        ((a - (CELL_HDR + 8)) & ~((uintptr_t)gc_page_size - 1)) ==
+        (a & ~((uintptr_t)gc_page_size - 1))) {
         GC_LOCK();
-        const char* payload = s - 8;
-        struct gc_cell* c = gc_find_object(payload);
-        if (c && (const char*)c + CELL_HDR == payload && c->size >= 9) {
-            uint64_t raw = *(const uint64_t*)payload;
-            uint64_t len = raw & STR_LEN_MASK;
-            /* Validate len against the NUL terminator at s[len].
-             * No interior scan: prefix strings never contain NUL
-             * by construction (all creators use memcpy/strlen lengths). */
-            if (len <= (uint64_t)(c->size - 9) && s[len] == '\0') {
+        struct gc_cell* c = (struct gc_cell*)(a - (CELL_HDR + 8));
+        if ((c->flags & (CELL_IN_USE | CELL_STR)) == (CELL_IN_USE | CELL_STR)) {
+            uint64_t len = (*(const uint64_t*)(a - 8)) & STR_LEN_MASK;
+            if (len <= (uint64_t)c->str_cap && s[len] == '\0') {
                 GC_UNLOCK();
                 return (int64_t)len;
             }
@@ -4242,13 +4262,14 @@ int64_t leash_str_bsize(const char* s) {
 
 void leash_str_share(const char* s) {
     if (!s) return;
-    if ((uintptr_t)s < 8) return;
+    uintptr_t a = (uintptr_t)s;
+    if (a < CELL_HDR + 8) return;
+    if (((a - (CELL_HDR + 8)) & ~((uintptr_t)gc_page_size - 1)) !=
+        (a & ~((uintptr_t)gc_page_size - 1))) return;
     GC_LOCK();
-    const char* payload = s - 8;
-    struct gc_cell* c = gc_find_object(payload);
-    if (c && (const char*)c + CELL_HDR == payload) {
-        uint64_t* hdr = (uint64_t*)payload;
-        *hdr |= STR_SHARED_BIT;
+    struct gc_cell* c = (struct gc_cell*)(a - (CELL_HDR + 8));
+    if ((c->flags & (CELL_IN_USE | CELL_STR)) == (CELL_IN_USE | CELL_STR)) {
+        *(uint64_t*)(a - 8) |= STR_SHARED_BIT;
     }
     GC_UNLOCK();
 }
@@ -4264,23 +4285,26 @@ char* leash_str_append(char* s, const char* piece) {
         return out;
     }
     if (!piece) return s;
-    /* Single probe: derive sl and cap from the GC prefix instead of
-     * leash_str_bsize's probe + a second probe in the cap check below. */
+    /* Single probe: the cell header is 24 bytes before the string data.
+     * CELL_STR + its stored capacity replace the page-directory lookup. */
     GC_LOCK();
-    const char* payload = s - 8;
+    uintptr_t sa = (uintptr_t)s;
     struct gc_cell* c = NULL;
-    if ((uintptr_t)s >= 8) {
-        c = gc_find_object(payload);
+    if (sa >= CELL_HDR + 8 &&
+        ((sa - (CELL_HDR + 8)) & ~((uintptr_t)gc_page_size - 1)) ==
+        (sa & ~((uintptr_t)gc_page_size - 1))) {
+        struct gc_cell* probe = (struct gc_cell*)(sa - (CELL_HDR + 8));
+        if ((probe->flags & (CELL_IN_USE | CELL_STR)) == (CELL_IN_USE | CELL_STR))
+            c = probe;
     }
     int64_t sl = 0;
     int can_inplace = 0;
     size_t cap = 0;
-    if (c && (const char*)c + CELL_HDR == payload && c->size >= 9) {
-        uint64_t raw = *(const uint64_t*)payload;
+    if (c) {
+        uint64_t raw = *(const uint64_t*)(sa - 8);
         uint64_t len = raw & STR_LEN_MASK;
         int shared = (raw & STR_SHARED_BIT) != 0;
-        cap = c->size - 9;
-        /* Validate len with the NUL terminator (bsize's check). */
+        cap = c->str_cap;
         if (len <= cap && s[len] == '\0') {
             sl = (int64_t)len;
             if (!shared) can_inplace = 1;
@@ -4425,13 +4449,15 @@ char* leash_str_append_char(char* s, char c) {
     /* Fast path (hot per-char loop): probe the GC prefix once and append
      * in place when the string is exclusive-owned with spare capacity.
      * Avoids buf + double bsize + double probe of the generic append. */
-    if (s && (uintptr_t)s >= 8) {
-        const char* payload = s - 8;
+    uintptr_t sa = s ? (uintptr_t)s : 0;
+    if (sa >= CELL_HDR + 8 &&
+        ((sa - (CELL_HDR + 8)) & ~((uintptr_t)gc_page_size - 1)) ==
+        (sa & ~((uintptr_t)gc_page_size - 1))) {
         GC_LOCK();
-        struct gc_cell* cell = gc_find_object(payload);
-        int ok = (cell && (const char*)cell + CELL_HDR == payload && cell->size >= 9);
-        uint64_t raw = ok ? *(const uint64_t*)payload : 0;
-        size_t cap = ok ? cell->size - 9 : 0;
+        struct gc_cell* cell = (struct gc_cell*)(sa - (CELL_HDR + 8));
+        int ok = (cell->flags & (CELL_IN_USE | CELL_STR)) == (CELL_IN_USE | CELL_STR);
+        uint64_t raw = ok ? *(const uint64_t*)(sa - 8) : 0;
+        size_t cap = ok ? cell->str_cap : 0;
         GC_UNLOCK();
         if (ok) {
             uint64_t len = raw & STR_LEN_MASK;

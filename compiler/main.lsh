@@ -8,7 +8,7 @@ use leashed::*;
 // Single source of truth for the release version. Bump discipline:
 // README, docs badges, CHANGELOG.
 fnc leash_version() : string {
-    return "2.4.5";
+    return "2.4.6";
 }
 
 // Prefix test (no stdlib dependency this early in main.lsh).
@@ -1949,10 +1949,11 @@ fnc main(args string[]) : int {
         // rejected by the driver (native-only).
         if target_name == "jvm" && !explicit_arena { arena_f = false; }
 
-        // Self-hosting bridge: when the compiler builds itself with
-        // --arena, emit arena IR but link the GC runtime. The resulting
-        // compiler still emits pure arena binaries for other programs,
-        // while its own self-build stays within the memory budget.
+        // Self-hosting bridge: building the compiler itself uses the GC
+        // runtime directly. The old arena-emit bridge produced a compiler
+        // that miscompiled generic classes once the string self-append fast
+        // path was enabled for self-builds; with the leaner GC hot paths the
+        // GC build is both faster and lower-RSS, and stays correct.
         if arena_f && !arena_emit_f && input_file.bsize >= 17 {
             suffix: string = "";
             si: int = input_file.bsize - 17;
@@ -1961,7 +1962,7 @@ fnc main(args string[]) : int {
                 si = si + 1;
             }
             if suffix == "compiler/main.lsh" {
-                arena_emit_f = true;
+                gc_f = true;
                 arena_f = false;
             }
         }

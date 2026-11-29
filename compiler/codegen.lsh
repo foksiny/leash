@@ -10830,18 +10830,7 @@ pub def CodeGen : class {
             // `s += ...` desugared by the parser) reuses s's buffer when
             // it is exclusively owned (COW shared flag clear), giving
             // amortized O(1) per append instead of O(N) copy each time.
-            // Disabled when compiling the compiler itself to avoid a
-            // bootstrap GC interaction under large allocations.
-            is_self_build: bool = false;
-            if this.main_file.bsize > 0 {
-                mf: string = this.main_file;
-                mf_i: int = 0;
-                while mf_i + 9 <= mf.bsize {
-                    if mf[mf_i] == 'c' && mf[mf_i + 1] == 'o' && mf[mf_i + 2] == 'm' && mf[mf_i + 3] == 'p' && mf[mf_i + 4] == 'i' && mf[mf_i + 5] == 'l' && mf[mf_i + 6] == 'e' && mf[mf_i + 7] == 'r' && mf[mf_i + 8] == '/' { is_self_build = true; stop; }
-                    mf_i = mf_i + 1;
-                }
-            }
-            if s.op == "=" && s.target.kind == ExprKind.IDENT && s.value != null && s.value.kind == ExprKind.BINOP && s.value.op == "+" && !is_self_build {
+            if s.op == "=" && s.target.kind == ExprKind.IDENT && s.value != null && s.value.kind == ExprKind.BINOP && s.value.op == "+" {
                 sa_name: string = s.target.sval;
                 sa_ptr: string = "";
                 sa_ty: string = "";

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.4.6] - 2026-11-29
+
+### Changed
+- **Much faster compiler self-build.** The string self-append fast path is no longer disabled when compiling the compiler itself, and the self-host bridge now builds the compiler with the GC runtime instead of the slower arena-emit path. Cold self-compile to IR drops from ~10.4 s / 212 MB RSS to ~2.4–3.2 s / 138 MB RSS (roughly 3–4x faster with 35% less memory); warm self-compile drops from ~2.5 s to ~0.7 s.
+- **Leaner GC hot paths.** GC strings carry their capacity in the existing cell-header pad and are tagged with a marker bit, so byte length, COW sharing and in-place append read the adjacent header directly instead of probing the page directory. Page-directory lookups use a one-entry cache, and quiescence checks use an acquire load instead of a locked atomic read-modify-write. `gc_find_object` no longer appears among the top self-compile profiling hotspots.
+- **Voxel program compiles are cheaper.** The leaner compiler/runtime combination cuts a cold `minecraft_clone.lsh` IR compile from ~0.33–0.51 s / 62–64 MB RSS to ~0.15–0.18 s / 16 MB RSS.
+
+### Fixed
+- The old self-host bridge emitted arena IR for the compiler itself, which miscompiled generic classes once the self-append fast path was enabled. Self-host builds now use the GC runtime and reach the same three-stage fixed point.
+
 ## [2.4.5] - 2026-11-28
 
 ### Fixed
