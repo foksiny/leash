@@ -21,7 +21,7 @@
     <a href="compiler.html" class="">Spec</a>
     <a href="stdlib.html" class="">Library</a>
     <a href="package-manager.html" class="">Packages</a>
-    <a href="../benchmarking/README.md" class="">Benchmarks</a>
+    <a href="benchmarks.html" class="">Benchmarks</a>
     <a href="https://github.com/foksiny/leash">GitHub</a>
   </nav>
   <button class="menu-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false">&#9776;</button>
@@ -239,7 +239,7 @@ leash run myprogram.lsh
 <span class="cm"># Later, for a peak-speed measurement on validated lifetimes</span>
 LEASH_ARENA_POISON=0 LEASH_ARENA_STATS=1 leash run myprogram.lsh</code></pre>
 
-        <p><strong>Fair GC-vs-arena comparisons:</strong> clear <code>~/.leash/shcache</code>, do not overlap compiles with runs, interleave mode order, and record child CPU plus max peak RSS via <code>/usr/bin/time -v</code>. Prefer arena block-byte peaks for allocator-level truth &mdash; RSS is page-granular and noisy on small deltas.</p>
+        <p><strong>Fair GC-vs-arena comparisons:</strong> clear <code>~/.leash/shcache</code> and <code>~/.leash/ircache</code>, do not overlap compiles with runs, interleave mode order, and record child CPU plus max peak RSS via <code>/usr/bin/time -v</code>. Prefer arena block-byte peaks for allocator-level truth &mdash; RSS is page-granular and noisy on small deltas. The harness supports <code>LEASH_BENCH_GC=1</code> for GC builds; see <a href="benchmarks.html#methodology">the benchmark methodology</a>.</p>
 
         <h3 id="arena-performance">Where the arena wins</h3>
 
@@ -247,7 +247,7 @@ LEASH_ARENA_POISON=0 LEASH_ARENA_STATS=1 leash run myprogram.lsh</code></pre>
           <li><strong>Often wins:</strong> allocation/churn-heavy and short-lived-temporary workloads, loop bodies that reset per iteration or skip framing, and hash/string-heavy code at O2+/O3+. Whole-scope release avoids per-object frees, scans, GC barriers and pauses; outputs remain identical to GC mode.</li>
           <li><strong>Can lose or be noisy:</strong> growth-heavy kernels that retain superseded buffers or live data until scope reset, workloads dominated by live peak rather than churn, and tiny compute-bound kernels where allocator work is minimal. Page granularity can hide small allocator wins in RSS.</li>
           <li><strong>1.9.0 interleaved suite (15 runs, O2):</strong> aggregate GC 0.417 s &rarr; arena 0.372 s (<strong>1.12&times; faster</strong>) with no RSS losses; allocation-heavy <code>alloc_churn_loop</code> and <code>allocstress</code> are 3&ndash;4&times; faster. O3 runs measured 1.11&ndash;1.24&times; aggregate speedup.</li>
-          <li><strong>Representative historical RSS points (GC &rarr; arena, O2):</strong> <code>allocstress</code> 2.5 &rarr; 1.9 MB, <code>vec_stress</code> 3.9 &rarr; 3.4 MB, <code>mem_copy</code> 9.7 &rarr; 10.1 MB (14.0 MB before reclaim), <code>string_concat</code> 2.4 &rarr; 2.9 MB (per-iteration temporaries outlive loop survivors). Cross-run timing/RSS comparisons are environment-sensitive; see <code>benchmarking/README.md</code>.</li>
+          <li><strong>Representative historical RSS points (GC &rarr; arena, O2):</strong> <code>allocstress</code> 2.5 &rarr; 1.9 MB, <code>vec_stress</code> 3.9 &rarr; 3.4 MB, <code>mem_copy</code> 9.7 &rarr; 10.1 MB (14.0 MB before reclaim), <code>string_concat</code> 2.4 &rarr; 2.9 MB (per-iteration temporaries outlive loop survivors). Cross-run timing/RSS comparisons are environment-sensitive; see <a href="benchmarks.html">the benchmark results</a>.</li>
         </ul>
 
         <h4>Optimization levels and arena-exclusive optimizations</h4>
@@ -318,7 +318,7 @@ LEASH_ARENA_POISON=0 LEASH_ARENA_STATS=1 leash run myprogram.lsh</code></pre>
           <div class="step"><h3>Build with full checks</h3><p>Remove any <code>--gc</code> / <code>gc: true</code> override. Run with <code>LEASH_ARENA_POISON=1</code>, <code>LEASH_ARENA_VERIFY=1</code> and <code>LEASH_ARENA_ESCAPE_SNAPSHOT=1</code> (all on by default) and enable <code>LEASH_ARENA_STATS=1</code> to see scope and root peaks.</p></div>
           <div class="step"><h3>Fix audit errors, do not suppress them</h3><p>Return values instead of storing frame-locals into caller-owned aggregates. Replace raw pointers with owned values or root storage. Union payloads with heap variants are rooted automatically before boxing.</p></div>
           <div class="step"><h3>Account for the global-store difference</h3><p>After <code>g = v</code>, <code>v</code> and <code>g</code> share the root copy in the arena; in GC mode <code>v</code> kept the old vector. If your code relies on the GC behavior, keep the old value explicitly.</p></div>
-          <div class="step"><h3>Measure, then tune</h3><p>Compare with cleared <code>~/.leash/shcache</code> and interleaved runs. Use O2+/O3+ for exact reserves and compact hash nodes. Only disable poison or snapshots for a final peak-speed measurement after lifetimes are validated.</p></div>
+          <div class="step"><h3>Measure, then tune</h3><p>Compare with cleared <code>~/.leash/shcache</code> and <code>~/.leash/ircache</code>, and interleaved runs. Use O2+/O3+ for exact reserves and compact hash nodes. Only disable poison or snapshots for a final peak-speed measurement after lifetimes are validated.</p></div>
           <div class="step"><h3>Keep GC as a fallback</h3><p>If a subsystem genuinely needs dynamic, cross-frame ownership the audit cannot model, build that program with <code>--gc</code>. Both modes ship in 2.0.0 and produce identical output.</p></div>
         </div>
 

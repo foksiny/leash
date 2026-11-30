@@ -2,9 +2,17 @@
 Cross-language performance benchmark suite.
 
 Tests each benchmark task across Leash, C, C++, and Rust at every
-available optimization level (O0–O3 for C/C++/Rust, O0–O4 for Leash).
+available optimization level (O0–O3 for C/C++/Rust, O0–O4 plus Os/Oz
+for Leash).
 Reports compile time (single shot) and run time (median of N runs) separately.
-Results are printed as two tables and optionally saved as JSON.
+Results are printed as five tables (compile time, wall time, CPU time, peak
+RSS, binary size) and optionally saved as JSON.
+
+Leash builds use the compiler's default scoped arena. Set
+``LEASH_BENCH_GC=1`` for ``--gc`` builds or ``LEASH_BENCH_ARENA=1`` for an
+explicit ``--arena`` build (identical to the default). The harness records
+wall time and RSS for every language; GNU ``time -v`` also supplies user+
+system CPU time where available.
 """
 
 import subprocess
@@ -71,10 +79,13 @@ def _capped_run(argv, timeout=120, cwd=None):
 
 def _build_leash(task_path, opt_level, build_dir):
     stem = task_path.stem
-    exe = build_dir / f"leash_{stem}_O{opt_level}.exe"
+    suffix = "_gc" if os.environ.get("LEASH_BENCH_GC") else ""
+    exe = build_dir / f"leash_{stem}_O{opt_level}{suffix}.exe"
     t0 = time.perf_counter()
     cmd = [*LEASH_CMD, "compile", str(task_path), f"-O{opt_level}", "to", str(exe)]
-    if os.environ.get("LEASH_BENCH_ARENA"):
+    if os.environ.get("LEASH_BENCH_GC"):
+        cmd.append("--gc")
+    elif os.environ.get("LEASH_BENCH_ARENA"):
         cmd.append("--arena")
     result = _capped_run(cmd, timeout=120, cwd=ROOT)
     elapsed = time.perf_counter() - t0
@@ -138,6 +149,24 @@ def _rss_kb(usage):
     return rss
 
 
+def _gnu_time_fields(err):
+    """Pull (peak RSS in KB, user+sys CPU seconds) from ``time -v`` output."""
+    rss = None
+    user = syst = None
+    for line in (err or "").splitlines():
+        try:
+            if "Maximum resident set size" in line:
+                rss = int(line.rsplit(":", 1)[-1].strip().split()[0])
+            elif "User time (seconds)" in line:
+                user = float(line.rsplit(":", 1)[-1].strip().split()[0])
+            elif "System time (seconds)" in line:
+                syst = float(line.rsplit(":", 1)[-1].strip().split()[0])
+        except (ValueError, IndexError):
+            pass
+    cpu = None if user is None or syst is None else user + syst
+    return rss, cpu
+
+
 def _run_exe(exe_path):
     """Run a compiled benchmark and report its own peak RSS.
 
@@ -168,15 +197,16 @@ def _run_exe(exe_path):
     capped = _with_mem_cap(argv)
     if capped is not None:
         out, err2, rc, rss_kb = capped
+        _, cpu_s = _gnu_time_fields(err2)
         if err2:
             err_lines = err2.splitlines()
             if any("memory cap" in L.lower() for L in err_lines):
                 err2 = "memory cap: " + err2
-        return out, err2, rc, rss_kb
+        return out, err2, rc, rss_kb, cpu_s
     # No cap helper available: plain run.
     if gnu_time:
         result = subprocess.run([gnu_time, "-v", exe], capture_output=True, text=True, timeout=120)
-        rss_kb = None
+        rss_kb, cpu_s = _gnu_time_fields(result.stderr)
         clean_err_lines = []
         for line in result.stderr.splitlines():
             stripped = line.strip()
@@ -197,10 +227,10 @@ def _run_exe(exe_path):
             clean_err_lines.append(line)
         # GNU time exits with the child's exit code (0 on success);
         # non-zero means the benchmark failed. stdout is the benchmark's.
-        return result.stdout, "\n".join(clean_err_lines), result.returncode, rss_kb
+        return result.stdout, "\n".join(clean_err_lines), result.returncode, rss_kb, cpu_s
     if not hasattr(os, "wait4"):
         result = subprocess.run([exe], capture_output=True, text=True, timeout=120)
-        return result.stdout, result.stderr, result.returncode, None
+        return result.stdout, result.stderr, result.returncode, None, None
     with tempfile.TemporaryFile() as fo, tempfile.TemporaryFile() as fe:
         proc = subprocess.Popen([exe], stdout=fo, stderr=fe)
         _, status, usage = os.wait4(proc.pid, 0)
@@ -212,7 +242,8 @@ def _run_exe(exe_path):
         fe.seek(0)
         out = fo.read().decode("utf-8", errors="replace")
         err = fe.read().decode("utf-8", errors="replace")
-    return out, err, proc.returncode, _rss_kb(usage)
+    cpu_s = usage.ru_utime + usage.ru_stime if usage is not None else None
+    return out, err, proc.returncode, _rss_kb(usage), cpu_s
 
 
 # ── memory cap (systemd cgroup, else /proc polling) ───────────────────
@@ -339,7 +370,7 @@ LANGS = {
     "leash": {
         "label": "Leash",
         "source_ext": ".lsh",
-        "levels": ["0", "1", "2", "3", "4"],
+        "levels": ["0", "1", "2", "3", "4", "s", "z"],
         "build": _build_leash,
         "run": _run_exe,
     },
@@ -398,7 +429,8 @@ def run_benchmark(task_name, lang_key, opt_level, runs=5):
 
     Returns a dict with two sub-dicts:
       compile : {seconds}               — single compile measurement
-      run     : {mean, median, min, max, stdev, runs}
+      run     : {mean, median, min, max, stdev, runs, peak_rss_kb,
+                 median_cpu_s}
       stdout  : captured output
     """
     lang = LANGS[lang_key]
@@ -423,6 +455,7 @@ def run_benchmark(task_name, lang_key, opt_level, runs=5):
     # ── run step ────────────────────────────────────────────────
     run_times = []
     rss_values = []
+    cpu_values = []
     capped_failures = 0
     stdout = ""
     for _ in range(runs):
@@ -435,11 +468,14 @@ def run_benchmark(task_name, lang_key, opt_level, runs=5):
             elapsed = time.perf_counter() - t0
             out, err, rc = res[0], res[1], res[2]
             rss = res[3] if len(res) > 3 else None
+            cpu_s = res[4] if len(res) > 4 else None
             capped = err and "memory cap" in err
             if rc == 0:
                 run_times.append(elapsed)
                 if rss is not None:
                     rss_values.append(rss)
+                if cpu_s is not None:
+                    cpu_values.append(cpu_s)
                 stdout = out
             elif capped:
                 run_times.append(None)
@@ -469,6 +505,7 @@ def run_benchmark(task_name, lang_key, opt_level, runs=5):
             "runs": len(valid),
             "peak_rss_kb": max(rss_values) if rss_values else None,
             "median_rss_kb": median(rss_values) if rss_values else None,
+            "median_cpu_s": median(cpu_values) if cpu_values else None,
         },
         "stdout": stdout.strip(),
     }
@@ -534,16 +571,18 @@ def print_table(title, results, tasks, langs, field):
                 elif r.get("error"):
                     row.append(f"{'ERR':>{col_w}s}")
                 else:
-                    if field == "binary":
+                    if field == "binary" or field == "compile":
                         d = r.get("compile")
                     else:
-                        d = r.get("run") if field == "rss" else r.get(field)
+                        d = r.get("run")
                     if d is None:
                         row.append(f"{'N/A':>{col_w}s}")
                     elif field == "compile":
                         row.append(fmt_time_compact(d.get("seconds")))
                     elif field == "rss":
                         row.append(fmt_rss(d.get("peak_rss_kb")))
+                    elif field == "cpu":
+                        row.append(fmt_time_compact(d.get("median_cpu_s")))
                     elif field == "binary":
                         row.append(fmt_bytes(d.get("binary_bytes")))
                     else:
@@ -597,7 +636,7 @@ def main():
     print(f"Runs per combination: {args.runs}\n")
 
     results = {}
-    total = len(tasks) * len(langs)
+    total = sum(len(LANGS[lang]["levels"]) for lang in langs) * len(tasks)
     done = 0
 
     for task in tasks:
@@ -628,6 +667,11 @@ def main():
     print("═══ RUN TIMES (median) ═══")
     print()
     print_table("run", results, tasks, langs, "run")
+
+    print()
+    print("═══ CPU TIMES (median user+sys) ═══")
+    print()
+    print_table("cpu", results, tasks, langs, "cpu")
 
     print()
     print("═══ PEAK RSS (max over runs) ═══")

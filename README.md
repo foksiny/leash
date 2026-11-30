@@ -39,7 +39,7 @@ Leash was made with the help of AI, but its design and ideas come from a human. 
 
 | Tool | Why |
 |------|-----|
-| C compiler (`clang` or `gcc`) | Links generated programs and the runtime |
+| C compiler (`clang`) | Links generated programs and the runtime; `musl-clang`/`musl-gcc` optional for `--static` |
 | Git | Only for `leash pkg publish`, `leash pkg install` and `leash update` |
 
 ### Install from source

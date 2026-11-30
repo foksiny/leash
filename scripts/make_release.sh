@@ -161,7 +161,8 @@ The installer sets up the native compiler with JVM-target support:
   java -cp . program
 
 The runtime shims (leash/jvm/*.class) are installed into
-~/.leash/leash/jvm/. Java 11+ is required to run generated programs.
+~/.leash/leash/jvm/. Generated classes target Java 5 (class v49); programs
+using async/spawn need Java 8+, and the http/httpserver shims need Java 11+.
 
 artifacts/jvm-compiler/ holds the compiler itself compiled to JVM bytecode
 as a reference artifact. It cannot be run as a compiler: the generated

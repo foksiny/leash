@@ -21,7 +21,7 @@
     <a href="compiler.html" class="current" aria-current="page">Spec</a>
     <a href="stdlib.html" class="">Library</a>
     <a href="package-manager.html" class="">Packages</a>
-    <a href="../benchmarking/README.md" class="">Benchmarks</a>
+    <a href="benchmarks.html" class="">Benchmarks</a>
     <a href="https://github.com/foksiny/leash">GitHub</a>
   </nav>
   <button class="menu-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false">&#9776;</button>
@@ -90,15 +90,12 @@
               <tr><td><code>-O &lt;level&gt;</code>, <code>--opt &lt;level&gt;</code></td><td>compile, run, build</td><td>Optimization level: <code>0</code>&ndash;<code>4</code>, <code>s</code> (size), <code>z</code> (minimum size)</td></tr>
               <tr><td><code>--check</code></td><td>compile, run</td><td>Run the checker only; do not emit a binary</td></tr>
               <tr><td><code>--verbose</code>, <code>-vb</code></td><td>all compile commands</td><td>Detailed, educational diagnostics and phase tracing</td></tr>
-              <tr><td><code>--optimization-verbosity</code>, <code>-ov</code></td><td>compile, run</td><td>Log optimizer phases (implies <code>--verbose</code>)</td></tr>
+              <tr><td><code>--optimization-verbosity</code>, <code>-ov</code></td><td>compile, run</td><td>Accepted for CLI parity; enables <code>--verbose</code> output</td></tr>
               <tr><td><code>--warnings-as-errors</code>, <code>-oe</code></td><td>compile, run, build</td><td>Promote warnings to errors; a no-op in strict arena mode</td></tr>
               <tr><td><code>--target &lt;name&gt;</code></td><td>compile, run</td><td>Select the compilation target (see below)</td></tr>
               <tr><td><code>--other-imports &lt;dir&gt;</code>, <code>-oi</code></td><td>compile, run, dump, build</td><td>Add a module search directory before <code>~/.leash/libs/</code>; repeatable</td></tr>
-              <tr><td><code>--emit-llvm</code></td><td>compile, dump</td><td>Emit LLVM IR in addition to the normal output</td></tr>
+              <tr><td><code>--emit-llvm</code></td><td>compile, dump</td><td>Write LLVM IR to a <code>.ll</code> file instead of linking a binary</td></tr>
               <tr><td><code>-l&lt;lib&gt;</code></td><td>compile, run</td><td>Link an external C library, e.g. <code>-lm</code>, <code>-lcurl</code></td></tr>
-              <tr><td><code>--lto thin|full</code></td><td>compile</td><td>Link-time optimization mode</td></tr>
-              <tr><td><code>--pgo-generate</code>, <code>--pgo-use</code></td><td>compile</td><td>Emit or consume profile data for profile-guided optimization</td></tr>
-              <tr><td><code>--mem-cap &lt;mb&gt;</code></td><td>compile, run</td><td>Cap compile/run memory in MiB (default 1024; also <code>LEASH_MEM_CAP_MB</code>)</td></tr>
               <tr><td><code>--gc</code></td><td>compile, run, build</td><td>Use the mark-and-sweep garbage collector instead of the default arena</td></tr>
               <tr><td><code>--arena</code></td><td>compile, run, build</td><td>Explicitly select the scoped bump arena (the native default)</td></tr>
               <tr><td><code>--no-garbage-collector</code>, <code>-ngc</code></td><td>compile, run, build</td><td>No GC; manual <code>free()</code> only</td></tr>
@@ -123,7 +120,7 @@ leash compile program.lsh --target win64
 leash compile program.lsh --target macos
 leash compile program.lsh --target macos-arm
 
-<span class="cm"># Linux 32-bit (needs gcc multilib)</span>
+<span class="cm"># Linux 32-bit (needs a 32-bit clang sysroot)</span>
 leash compile program.lsh --target linux32
 
 <span class="cm"># Linux ARM64 (Raspberry Pi 4/5, ARM servers, Ampere, AWS Graviton)</span>
@@ -136,10 +133,10 @@ java -cp . program</code></pre>
           <table>
             <thead><tr><th>Target</th><th>Triple</th><th>Runs on</th></tr></thead>
             <tbody>
-              <tr><td><code>linux64</code></td><td><code>x86_64-unknown-linux-gnu</code></td><td>Linux x86_64</td></tr>
-              <tr><td><code>linux32</code></td><td><code>i686-unknown-linux-gnu</code></td><td>Linux x86 (32-bit)</td></tr>
-              <tr><td><code>linux-arm</code></td><td><code>aarch64-unknown-linux-gnu</code></td><td>Linux ARM64 (Raspberry Pi, ARM servers)</td></tr>
-              <tr><td><code>win64</code></td><td><code>x86_64-pc-windows-msvc</code></td><td>Windows x86_64</td></tr>
+              <tr><td><code>linux64</code></td><td>clang host target</td><td>Linux x86_64</td></tr>
+              <tr><td><code>linux32</code></td><td><code>-m32</code></td><td>Linux x86 (32-bit; needs a 32-bit sysroot)</td></tr>
+              <tr><td><code>linux-arm</code></td><td><code>aarch64-linux-gnu</code></td><td>Linux ARM64 (Raspberry Pi, ARM servers)</td></tr>
+              <tr><td><code>win64</code></td><td><code>x86_64-w64-mingw32</code></td><td>Windows x86_64</td></tr>
               <tr><td><code>macos</code></td><td><code>x86_64-apple-darwin</code></td><td>macOS x86_64</td></tr>
               <tr><td><code>macos-arm</code></td><td><code>aarch64-apple-darwin</code></td><td>macOS ARM64 (Apple Silicon)</td></tr>
               <tr><td><code>jvm</code></td><td>JVM bytecode (class file v49)</td><td>Any Java runtime (Java 5+; Java 8+ for <code>async</code>/<code>spawn</code>)</td></tr>
@@ -154,8 +151,8 @@ java -cp . program</code></pre>
           <table>
             <thead><tr><th>Goal</th><th>Host setup</th><th>Notes</th></tr></thead>
             <tbody>
-              <tr><td>Linux &rarr; Windows (<code>win64</code>)</td><td>MinGW (<code>gcc-mingw-w64</code>)</td><td><code>leash run --target win64</code> executes through Wine on Linux</td></tr>
-              <tr><td>x86 &rarr; Linux ARM64 (<code>linux-arm</code>)</td><td><code>gcc-aarch64-linux-gnu</code>, optionally <code>qemu-user</code></td><td><code>leash run --target linux-arm</code> uses <code>qemu-aarch64</code> on x86 hosts; no setup needed on native ARM64</td></tr>
+              <tr><td>Linux &rarr; Windows (<code>win64</code>)</td><td>MinGW-w64 sysroot for clang (<code>--target=x86_64-w64-mingw32</code>)</td><td><code>leash run --target win64</code> executes through Wine on Linux</td></tr>
+              <tr><td>x86 &rarr; Linux ARM64 (<code>linux-arm</code>)</td><td>AArch64 sysroot for clang (<code>--target=aarch64-linux-gnu</code>), optionally <code>qemu-user</code></td><td><code>leash run --target linux-arm</code> uses <code>qemu-aarch64</code> on x86 hosts; no setup needed on native ARM64</td></tr>
               <tr><td>Linux &rarr; macOS (<code>macos</code>, <code>macos-arm</code>)</td><td>A macOS SDK</td><td>Required only for linking</td></tr>
               <tr><td>Any &rarr; JVM (<code>jvm</code>)</td><td>A Java runtime to execute</td><td>No C toolchain, no linking, no GC runtime</td></tr>
             </tbody>
@@ -288,7 +285,7 @@ leash compile myprogram.lsh --gc        <span class="cm"># mark-and-sweep GC</sp
         <p><strong>Escapes &amp; lifetimes:</strong> values that must outlive a frame are copied, not borrowed. Returned strings, vecs, hashes, structs/classes (deep over heap-typed and nested fields), slices, and multi-heap tuples are staged, the scope(s) pop, and the value is committed into the caller&rsquo;s frame; small payloads are staged on the C stack and larger ones from a per-thread stage cache, so the escape path performs very few heap allocations; <code>spawn</code> argument blocks and futures/async results go to the program-lifetime <em>root arena</em>. Allocation-free functions and allocation-free loops can skip framing/reset work entirely. Containers owned outside the current frame (parameters, globals) grow in the root arena via the rooted runtime entry points (<code>leash_sh_vec_reserve_rooted</code>, <code>leash_sh_vec_extend_rooted</code>, <code>leash_sh_vec_insertv_rooted</code>, <code>leash_sh_hash_make_rooted</code>), so their storage outlives the frame that grew them. Native raw pointers are provenance-checked at runtime, and union heap payloads are rooted before boxing; escaping addresses are root-allocated and libc heap pointers are provenance-checked. Superseded oversize growth buffers are reclaimed only in specific cases (dedicated blocks with no saved frame referencing them), so growth-heavy kernels can retain waste until scope reset while churn-heavy kernels stay lean.</p>
         <p><strong>Safety:</strong> reclaimed bytes are <strong>poisoned with <code>0xDD</code> by default</strong> to surface use-after-scope; set <code>LEASH_ARENA_POISON=0</code> to opt out (or <code>=1</code> explicitly) for peak speed once lifetimes are validated. Before every frame pop/loop reset, registered global/shared/static pointer slots are checked for pointers into the dying frame (<code>LEASH_ARENA_VERIFY=0</code> opts out), so a missed root copy aborts loudly instead of dangling. Runtime checks abort with diagnostics on scope underflow/unmatched exits, <code>exit_n</code> beyond depth, and invalid/out-of-range loop-frame operations. Deep stage/commit of nested heap fields on struct/class escape prevents post-pop reads of reclaimed nested data. Reallocation checks pointer ownership before reading the allocation header and rejects foreign pointers with a diagnostic; arena strings are reallocated through a string-aware path that preserves their length and identity. The compiler also runs an ergonomic, strict lifetime audit in arena builds: only pointers whose provenance cannot be proven are <code>E_ARENA_LIFETIME</code> errors. Proven-safe returns, globals, long-lived stores and worker arguments are accepted, and <code>leash check</code> runs the same audit. Header readers now validate a tagged size word, that the header lies inside the owning block, and that a string&rsquo;s advertised size fits that block before any copy; interior pointers, forged string lengths and size-overflow growth abort with diagnostics. Arena is the default and <strong>native-only</strong> (the JVM target uses its own GC); use <code>--gc</code> for adversarial or highly dynamic lifetime patterns.</p>
         <p><strong>Optimization levels (arena-aware):</strong> <code>--arena</code> compiles the runtime with <code>-DLEASH_ARENA</code> and, at <code>-O2</code>/<code>-O3</code>/<code>-O4</code>/<code>-Os</code>/<code>-Oz</code>, <code>-DLEASH_ARENA_O2</code>; at <code>-O3</code>/<code>-O4</code>, <code>-DLEASH_ARENA_O3</code>. Exact trip-count vector/collection reserves and arena-only hash pre-sizing apply at O2+ (O0/O1 stay conservative). O3+ enables arena-exclusive optimizations: nested counted-loop push analysis with hoisted reserves (never above a loop-local receiver), compact 24-byte hash nodes, and fused hash keys that build <code>"&lt;prefix&gt;"+int</code> in a stack buffer (no temporary key string) for push/get/index-set.</p>
-        <p><strong>Instrumentation &amp; performance:</strong> set <code>LEASH_ARENA_STATS=1</code> to print peak block bytes, current live blocks/payload, and rooted bytes to stderr on shutdown. Arena often wins on allocation/churn- and hash/string-heavy workloads (lower allocator pressure and competitive/better speed), while growth-heavy kernels or tiny compute-bound tasks can show smaller, page-granular, or noisy RSS/timing deltas &mdash; measure with interleaved GC-vs-arena runs, cleared <code>~/.leash/shcache</code>, and CPU/max-RSS via <code>/usr/bin/time -v</code> (see <a href="../benchmarking/README.md">benchmarking/README.md</a>). The C ABI (<code>leasharena_enter/exit</code>, loop ops, <code>leasharena_escape_*</code>, stage/commit, root arena) is declared in <code>leash/gc.h</code>.</p>
+        <p><strong>Instrumentation &amp; performance:</strong> set <code>LEASH_ARENA_STATS=1</code> to print peak block bytes, current live blocks/payload, and rooted bytes to stderr on shutdown. Arena often wins on allocation/churn- and hash/string-heavy workloads (lower allocator pressure and competitive/better speed), while growth-heavy kernels or tiny compute-bound tasks can show smaller, page-granular, or noisy RSS/timing deltas &mdash; measure with interleaved GC-vs-arena runs, cleared <code>~/.leash/shcache</code> and <code>~/.leash/ircache</code>, and CPU/max-RSS via <code>/usr/bin/time -v</code> (see <a href="benchmarks.html#methodology">the benchmark methodology</a>). The C ABI (<code>leasharena_enter/exit</code>, loop ops, <code>leasharena_escape_*</code>, stage/commit, root arena) is declared in <code>leash/gc.h</code>.</p>
         <p><code>--autofree</code> (<code>-af</code>) tracks every heap allocation the compiler emits and inserts <code>free()</code> calls automatically when the allocating function returns &mdash; no GC and no manual memory management. Allocations that are returned to the caller are excluded automatically, so returned strings, vectors, and class instances remain valid. The GC runtime is linked in stub mode (thin <code>malloc</code>/<code>free</code> wrappers), keeping binaries small and deterministic. This is especially useful when compiling libraries (<code>to-dynamic</code> / <code>to-static</code>) for use from non-GC languages.</p>
         <div class="callout callout-info"><strong>Static analysis includes the arena audit.</strong> With the default arena layout, <code>leash check</code> runs the same lifetime audit as a compile: proven-safe raw pointers are accepted, unprovable ones produce <code>E_ARENA_LIFETIME</code> with a source snippet, a <code>why:</code> explanation and a <code>help:</code> hint. See <a href="advanced.html#reading-lifetime-diagnostics">Reading a lifetime diagnostic</a>.</div>
         <div class="callout callout-success"><strong>Default changed in 2.0.0.</strong> A bare <code>leash compile</code> now links the arena runtime, not the mark-and-sweep collector. Scripts that relied on the old default should pass <code>--gc</code> explicitly to keep collector semantics.</div>
@@ -318,18 +315,7 @@ leash run program.lsh -O s</code></pre>
         <h3>Optimization verbosity</h3>
         <pre><code>leash compile program.lsh -ov
 leash run program.lsh --opt 3 -ov</code></pre>
-        <p>Displays detailed logs per phase:</p>
-        <ul>
-          <li><strong>[AST Opt]</strong> &mdash; AST-level pipeline phases</li>
-          <li><strong>[CF]</strong> &mdash; Constant folding</li>
-          <li><strong>[CP]</strong> &mdash; Constant propagation</li>
-          <li><strong>[DBE]</strong> &mdash; Dead branch elimination</li>
-          <li><strong>[UCE]</strong> &mdash; Unreachable code elimination</li>
-          <li><strong>[DCE]</strong> &mdash; Dead code elimination</li>
-          <li><strong>[TRO]</strong> &mdash; Tail recursion optimization</li>
-          <li><strong>[LLVM Opt]</strong> &mdash; LLVM pass pipeline</li>
-        </ul>
-        <p>The <code>-ov</code> flag is independent of <code>--verbose</code>/<code>-vb</code> &mdash; it only shows optimization-related messages, not masterclass diagnostics.</p>
+        <p><code>-ov</code> is an alias for verbose compilation: it turns on the same phase trace as <code>--verbose</code>/<code>-vb</code> (reading, lexing, parsing, resolving imports, security scan, type-checking and IR generation). There is no separate optimizer-only phase log and no standalone TRO/UCE/DCE pass list.</p>
 
         <h2 id="ast-optimizations">AST-level optimizations (frontend)</h2>
         <p>Leash runs <strong>semantics-preserving AST passes</strong> before LLVM IR generation. These passes are always safe, never change program behavior, and are applied regardless of the optimization level selected. They form the foundation of Leash&rsquo;s optimization stack, catching simplification opportunities early in the compilation process.</p>
@@ -337,70 +323,33 @@ leash run program.lsh --opt 3 -ov</code></pre>
           <table>
             <thead><tr><th>Pass</th><th>Effect</th></tr></thead>
             <tbody>
-              <tr><td>Constant folding &amp; propagation</td><td>Replaces constant expressions with results at compile time</td></tr>
-              <tr><td>Dead branch elimination</td><td>Removes <code>if</code>/<code>else</code> with constant-false conditions</td></tr>
-              <tr><td>Unreachable code elimination</td><td>Removes code after <code>return</code>, <code>exit()</code>, <code>throw</code></td></tr>
-              <tr><td>Dead code elimination</td><td>Removes unused top-level functions, globals, types</td></tr>
-              <tr><td>Foreach small-loop unrolling</td><td>Annotates arrays &le;8 elements for LLVM unroller</td></tr>
-              <tr><td>Pushb fusion (future)</td><td>Detects consecutive <code>.pushb()</code> for batch insertion</td></tr>
-              <tr><td>Size call caching</td><td>Hoists <code>.size()</code> calls used 3+ times on same collection</td></tr>
-              <tr><td>Tail recursion optimization</td><td>Converts tail-recursive calls to <code>jmp</code> (<code>-O4</code>)</td></tr>
+              <tr><td>Constant folding</td><td>Folds constant binary, unary, cast and ternary expressions at compile time</td></tr>
+              <tr><td>Compile-time builtin folds</td><td>Simplifies literal-only builtin calls (for example <code>tostring("x")</code>)</td></tr>
+              <tr><td>Constant-condition branches</td><td>Replaces <code>if true</code>/<code>if false</code> with the selected block body</td></tr>
             </tbody>
           </table>
         </div>
 
         <h2 id="llvm-codegen">LLVM codegen optimizations</h2>
-        <p>At the codegen layer, Leash emits optimal LLVM IR directly, setting flags and metadata that enable LLVM&rsquo;s own optimization passes to work more effectively. These are not separate optimization passes but rather smarter code generation that gives LLVM better information to work with.</p>
+        <p>At the codegen layer Leash emits LLVM IR directly. The IR deliberately uses plain arithmetic and float operations: no <code>nuw</code>/<code>nsw</code>, <code>fast</code>, <code>nnan</code> or <code>nsz</code> flags are attached by Leash (LLVM may add <code>nsw</code> itself from O1). These are codegen choices, not separate passes.</p>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Optimization</th><th>Details</th></tr></thead>
+            <thead><tr><th>Codegen choice</th><th>Details</th></tr></thead>
             <tbody>
-              <tr><td><code>nuw</code>/<code>nsw</code> flags</td><td>Index arithmetic emitted with no-wrap flags for better LLVM folding</td></tr>
-              <tr><td><code>fast</code> flag</td><td>Float operations use fast semantics (reassociation, reciprocal-math)</td></tr>
-              <tr><td>Branch weight metadata</td><td>Foreach back-edges weighted 99:1 for better register allocation</td></tr>
-              <tr><td>GC-tracked allocation</td><td>Vector buffers use <code>leash_gc_malloc</code> for reachability</td></tr>
+              <tr><td>Precise arithmetic</td><td>Plain <code>add</code>/<code>sub</code>/<code>mul</code> and <code>fadd</code>/<code>fmul</code>/<code>fdiv</code>; no fast-math or no-wrap flags</td></tr>
+              <tr><td>String self-append fusion</td><td><code>s = s + a + b</code> emits a <code>leash_str_append*</code> chain that reuses the buffer when exclusively owned</td></tr>
+              <tr><td>Recursive-call cloning (O3/O4)</td><td>Native levels clone the unroll chain (depth 4 at O3, 8 at O4) so thin LTO can inline it</td></tr>
+              <tr><td>Arena-aware IR tiers</td><td>O2+ adds exact trip-count reserves and hash pre-sizing; O3/O4 add nested-loop folding and fused keys</td></tr>
             </tbody>
           </table>
         </div>
 
         <h2 id="lto">Link-Time Optimization (LTO)</h2>
-        <p>LTO enables whole-program analysis after linking, enabling optimizations across module boundaries. This is particularly powerful for projects that span multiple source files, as it allows the compiler to analyze and optimize across what were previously separate compilation units.</p>
-        <h3>Benefits</h3>
-        <ul>
-          <li><strong>Dead function elimination</strong> across modules</li>
-          <li><strong>Cross-module inlining</strong> (e.g., library functions)</li>
-          <li><strong>Devirtualization</strong> of virtual calls when the target is known</li>
-          <li><strong>Constant propagation</strong> across translation units</li>
-        </ul>
-        <pre><code><span class="cm"># ThinLTO &mdash; best balance of speed and optimization</span>
-leash compile program.lsh --opt 2 --lto thin
-
-<span class="cm"># Full LTO &mdash; maximum cross-module optimization</span>
-leash compile program.lsh --opt 3 --lto full</code></pre>
-
-        <h2 id="pgo">Profile-Guided Optimization (PGO)</h2>
-        <p>PGO uses runtime profiling data to optimize hot paths in your program. The workflow is a three-step process: first compile with instrumentation, run the program to collect real execution data, then recompile using that data to make better optimization decisions. This enables optimizations that would be impossible with purely static analysis.</p>
-        <div class="steps">
-          <div class="step">
-            <h3>Compile with instrumentation</h3>
-            <pre><code>leash compile program.lsh --opt 2 --pgo-generate</code></pre>
-          </div>
-          <div class="step">
-            <h3>Run to collect profile data</h3>
-            <pre><code>./program</code></pre>
-          </div>
-          <div class="step">
-            <h3>Recompile with profile data</h3>
-            <pre><code>leash compile program.lsh --opt 3 --pgo-use</code></pre>
-          </div>
-        </div>
-        <p>PGO enables hot/cold code splitting, accurate branch prediction, and informed inlining and unrolling decisions based on actual execution frequency.</p>
-        <ul>
-          <li><strong>Hot/cold code splitting</strong> &mdash; frequently-executed code is packed together for better cache locality</li>
-          <li><strong>Accurate branch prediction</strong> &mdash; branches weighted by actual execution frequency</li>
-          <li><strong>Inlining decisions</strong> &mdash; functions in hot paths are inlined first</li>
-          <li><strong>Loop unrolling</strong> &mdash; unroll only hot loops based on actual trip counts</li>
-        </ul>
+        <p>Thin LTO is <strong>automatic at O3 and O4</strong> on native targets: the compiler passes <code>-flto=thin -fno-plt</code> to clang and builds the runtime objects with <code>-O3 -flto=thin</code>. There is no <code>--lto</code> flag, and full LTO and profile-guided optimization (<code>--pgo-*</code>) are not implemented. On cross targets and at O0&ndash;O2 no LTO is used.</p>
+        <pre><code><span class="cm"># O3/O4 enable thin LTO automatically on native targets</span>
+leash compile program.lsh --opt 3
+leash compile program.lsh -O4</code></pre>
+        <div class="callout callout-info"><strong>Why O3/O4 exist.</strong> Thin LTO lets LLVM inline the recursive-call clone chain emitted by the compiler; that is what turns call-heavy recursive code into a tight loop. See <a href="benchmarks.html#opt-levels">the benchmark optimization-level analysis</a> for measured effects.</div>
 
         <h2 id="runtime-safety">Runtime safety checks</h2>
         <p>Leash embeds runtime safety checks into compiled programs to catch common issues before they cause undefined behavior. All checks produce descriptive error messages with unique error codes (e.g., <code>LEASH-E004</code>) for easy reference. These checks can be disabled per-function using the <code>unsafe</code> keyword when maximum performance is needed.</p>
@@ -444,24 +393,23 @@ leash compile program.lsh --opt 3 --lto full</code></pre>
         </div>
 
         <h2 id="caching">Caching</h2>
-        <p>The compiler keeps an object-file cache in <code>~/.leash/objcache/</code>. When you recompile unchanged sources, it skips the entire parse &rarr; typecheck &rarr; AST-optimize &rarr; codegen &rarr; LLVM pipeline and links the object emitted previously. On a 3,600-line file this reduces a recompile from roughly 0.74 s cold to 0.21 s warm.</p>
-        <p>The cache key covers the compiler version, a stamp of the compiler&rsquo;s own sources, the target, the optimization and GC/memory flags, and the SHA-256 of the main source plus every imported module. Editing the source or any import, transitively, invalidates the entry &mdash; so you do not need to clear the cache manually after ordinary edits.</p>
-        <pre><code><span class="cm"># Disable the object-file cache (for measuring cold builds)</span>
-LEASH_NO_OBJ_CACHE=1 leash compile program.lsh
+        <p>The compiler keeps two caches under <code>~/.leash</code>: object files and cached runtime objects in <code>~/.leash/shcache/</code>, and a whole-program IR cache in <code>~/.leash/ircache/</code>. On a warm IR-cache hit the parse &rarr; typecheck &rarr; AST-optimize &rarr; codegen pipeline is skipped; otherwise the object cache still avoids re-running clang on unchanged IR. Both use FNV-1a keys over the source/IR and the active flags (target, optimization and memory mode, plus a stamp of the compiler binary).</p>
+        <p>The IR cache is limited to O0&ndash;O2, non-O4, streamed-IR builds of a single file with no imports or extra import directories. Because imported module contents are not part of the IR-cache key, clear <code>~/.leash/ircache</code> before timing a program with imports. There is no environment switch to disable caching; for cold measurements remove the cache directories.</p>
+        <pre><code><span class="cm"># Cold build: clear caches first (there is no LEASH_NO_OBJ_CACHE flag)</span>
+rm -rf ~/.leash/shcache ~/.leash/ircache
+leash compile program.lsh
 
 <span class="cm"># 'check' is never cached; it always runs the full checker</span>
 leash check program.lsh</code></pre>
-        <div class="callout callout-info"><strong>Cache scope.</strong> <code>leash check</code> is never cached. When comparing arena against GC (or benchmarking in general), clear <code>~/.leash/shcache</code> and use <code>LEASH_NO_OBJ_CACHE=1</code> so every run measures a full build.</div>
+        <div class="callout callout-info"><strong>Cache scope.</strong> <code>leash check</code> is never cached. The benchmark harness clears both caches before a measurement series; see <a href="benchmarks.html#methodology">the benchmark methodology</a>.</div>
 
         <h2 id="environment-variables">Environment variables</h2>
-        <p>Environment variables tune runtime lookup, diagnostics, memory limits, and the arena or GC instrumentation. They are read by the compiler and by compiled programs.</p>
+        <p>Environment variables tune runtime lookup, diagnostics, and the arena or GC instrumentation. They are read by the compiler and by compiled programs. Benchmark-only variables such as <code>LEASH_MEM_CAP_MB</code> belong to <a href="benchmarks.html#methodology">the benchmark harness</a>, not the compiler.</p>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Variable</th><th>Effect</th></tr></thead>
             <tbody>
               <tr><td><code>LEASH_RUNTIME</code></td><td>Override the runtime directory the compiler searches (after the executable&rsquo;s own directory and <code>~/.leash/leash</code>)</td></tr>
-              <tr><td><code>LEASH_MEM_CAP_MB</code></td><td>Cap compile/run memory in MiB (default 1024); equivalent to <code>--mem-cap</code></td></tr>
-              <tr><td><code>LEASH_NO_OBJ_CACHE=1</code></td><td>Disable the object-file cache</td></tr>
               <tr><td><code>LEASH_ARENA_POISON</code></td><td><code>0</code> disables the <code>0xDD</code> poison-on-reclaim memset; <code>1</code> enables it explicitly (default on)</td></tr>
               <tr><td><code>LEASH_ARENA_VERIFY=0</code></td><td>Disable the frame-pop verifier that checks registered pointer slots for dangling references</td></tr>
               <tr><td><code>LEASH_ARENA_STATS=1</code></td><td>Print peak block bytes, live blocks/payload, and rooted bytes to stderr at shutdown</td></tr>
@@ -499,11 +447,11 @@ leash check program.lsh</code></pre>
         <h3>Why is my arena program rejected at compile time?</h3>
         <p>The lifetime audit rejects only raw pointers whose origin cannot be proven. Return values by value (or use a proven-safe <code>&amp;local</code> whose pointee the arena roots), and compile with <code>--gc</code> only when you specifically want the mark-and-sweep layout. The audit also runs during <code>leash check</code>, so editors show <code>E_ARENA_LIFETIME</code> before you build.</p>
         <h3>How do I inspect the generated LLVM IR?</h3>
-        <p>Use <code>leash dump program.lsh</code> to write a <code>.ll</code> file, or add <code>--emit-llvm</code> to a compile command. <code>-ov</code> logs which optimizer phases ran.</p>
+        <p>Use <code>leash dump program.lsh</code> to write a <code>.ll</code> file, or add <code>--emit-llvm</code> to a compile command; both write IR <em>instead of</em> linking a binary. <code>-ov</code> is an alias for verbose compilation.</p>
         <h3>Why does my repeated compile feel instant?</h3>
-        <p>That is the object-file cache doing its job. Set <code>LEASH_NO_OBJ_CACHE=1</code> when you need a cold build, for example in performance comparisons.</p>
+        <p>That is the <code>~/.leash/shcache</code> object cache (and, for import-free O0&ndash;O2 builds, the <code>~/.leash/ircache</code> IR cache). For a cold build, remove those directories; no environment switch disables them.</p>
         <h3>Can I cross-compile without installing toolchains?</h3>
-        <p>Only for the <code>jvm</code> target, which needs just a Java runtime. Native cross targets require their matching C compiler/linker and, for macOS, an SDK. Use <code>if _PLATFORM == ...</code> to guard platform-specific code.</p>
+        <p>Only for the <code>jvm</code> target, which needs just a Java runtime. Native cross targets are driven by clang with the matching <code>--target</code>, but still need the target sysroot/linker and, for macOS, an SDK. Use <code>if _PLATFORM == ...</code> to guard platform-specific code.</p>
 
         <div class="quick-links">
           <a class="quick-link" href="getting-started.html"><strong>Installation &amp; Setup</strong><span>Prerequisites, install paths, first program &rarr;</span></a>

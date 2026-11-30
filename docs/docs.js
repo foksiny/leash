@@ -150,6 +150,7 @@
         ['Installation & Setup', 'getting-started.html', 'prerequisites, install, first program, projects'],
         ['Language Reference', 'language-guide.html', 'types, variables, functions, strings, structs, classes, generics, operators, control flow, semicolons'],
         ['Compiler & CLI', 'compiler.html', 'compile, run, check, dump, optimization levels, targets, arena, gc'],
+        ['Benchmarks', 'benchmarks.html', 'cross-language, median, cpu time, peak rss, binary size, machine, optimization levels'],
         ['Self-Hosted Compiler', 'self-hosted.html', 'bootstrap, stages, fixed point, parity corpus'],
         ['Standard Library', 'stdlib.html', 'modules, collections, math, text, net, sql, utils'],
         ['Package Manager', 'package-manager.html', 'pkg init, publish, install, lockfile, registry, semver'],

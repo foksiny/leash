@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Benchmarks — cross-language performance &amp; memory - Leash documentation</title>
+<meta name="description" content="Measured Leash 2.4.6 benchmark results across 19 tasks and four languages at every optimization level, with median and CPU time, peak RSS, binary size, machine details and reproducible methodology.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Crect width=%27100%27 height=%27100%27 rx=%2722%27 fill=%27%23241f4d%27/%3E%3Ctext x=%2750%27 y=%2770%27 font-size=%2760%27 text-anchor=%27middle%27 font-family=%27monospace%27 fill=%27white%27%3EL%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<script src="docs.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main-content">Skip to content</a>
+
+<header class="topbar">
+  <a class="topbar-brand" href="index.html"><img src="leash-icon-light.svg" alt="" onerror="this.style.display='none'"><span>Leash</span></a>
+  <nav class="topbar-nav" aria-label="Top navigation">
+    <a href="index.html" class="">Docs</a>
+    <a href="getting-started.html" class="">Tutorial</a>
+    <a href="language-guide.html">Reference</a>
+    <a href="compiler.html" class="">Spec</a>
+    <a href="stdlib.html" class="">Library</a>
+    <a href="package-manager.html" class="">Packages</a>
+    <a href="benchmarks.html" class="current">Benchmarks</a>
+    <a href="https://github.com/foksiny/leash">GitHub</a>
+  </nav>
+  <button class="menu-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false">&#9776;</button>
+  <input id="doc-search" class="topbar-search" type="search" placeholder="Search docs" aria-label="Search documentation" autocomplete="off">
+  <button class="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">&#9680;</button>
+</header>
+
+<div class="layout">
+  <aside class="sidenav">
+    <div class="sidenav-title">Leash documentation</div>
+    <div class="sidenav-group">
+      <a href="index.html" class="">Overview</a>
+      <a href="getting-started.html" class="">The language, in reading order</a>
+      <a href="language-guide.html" class="">Language reference</a>
+      <a href="compiler.html" class="">The compiler</a>
+    </div>
+    <div class="sidenav-group">
+      <a href="self-hosted.html" class="">Getting the compiler</a>
+      <a href="stdlib.html" class="">Library and tools</a>
+      <a href="package-manager.html" class="">Building programs and using packages</a>
+      <a href="concurrency.html" class="">Concurrency</a>
+    </div>
+    <div class="sidenav-group">
+      <a href="advanced.html" class="">Standalone pages</a>
+      <a href="benchmarks.html" class="current">Benchmarks</a>
+      <a href="limitations.html" class="">Known limitations</a>
+    </div>
+    <div class="sidenav-foot">Leash 2.4.6</div>
+  </aside>
+
+  <main class="content" id="main-content">
+    <div class="progress" id="progress-bar" aria-hidden="true"></div>
+    <article>
+        <h1>Benchmarks — cross-language performance &amp; memory</h1>
+
+        <p>Measured on <strong>30 November 2026</strong> with the self-hosted Leash 2.4.6 compiler.
+        All 281 source-backed language/level/task combinations completed successfully
+        (9 runs each); 80 cells have no source file for that language (shown as &mdash;).
+        The only earlier failure was a Rust O0 overflow in the <code>sort_string</code> source, fixed by
+        wrapping arithmetic so O0 matches the other languages. All results below come from one sequential
+        run with cleared caches. Sources for every combination are checked into
+        <code>benchmarking/tasks/</code>, so each cell can be reproduced.</p>
+
+        <div class="stat-grid">
+          <div class="stat"><div class="value">19</div><div class="label">Tasks</div></div>
+          <div class="stat"><div class="value">4</div><div class="label">Languages</div></div>
+          <div class="stat"><div class="value">19</div><div class="label">Language/level cells</div></div>
+          <div class="stat"><div class="value">9</div><div class="label">Runs per cell</div></div>
+          <div class="stat"><div class="value">2.4.6</div><div class="label">Leash version</div></div>
+        </div>
+
+        <h2 id="methodology">Methodology</h2>
+        <p>Run from the repository root:</p>
+        <pre><code>rm -rf ~/.leash/ircache ~/.leash/shcache
+python3 scripts/benchmark.py --langs leash c cpp rust --runs 9 \
+    --json benchmarking/results_2.4.6.json</code></pre>
+        <p>Each cell is compiled once (single-shot compile time), then executed 9 times.
+        The tables report the <strong>median</strong> wall time with min, max and standard deviation in the
+        variability table, plus median user+system CPU time, peak RSS and binary size. The harness caps every
+        child at 1024&nbsp;MiB; on this host the systemd cgroup probe did not enforce the limit, so the
+        <code>/proc</code> VmRSS watchdog (20&nbsp;ms poll) was used. A capped run is reported as ERR, never
+        as a pass. GNU <code>time -v</code> supplies child peak RSS and CPU time; its CPU fields have 10&nbsp;ms
+        resolution, so cells under ~10&nbsp;ms show 0 CPU seconds. Wall time includes process launch and the
+        watchdog, which favours comparing medians, not single samples. Compiles were never overlapped with
+        runs, and both Leash caches were cleared before the series.</p>
+        <p>Leash builds use the compiler default <strong>scoped arena</strong>. Set
+        <code>LEASH_BENCH_GC=1</code> for mark-and-sweep builds or <code>LEASH_BENCH_ARENA=1</code>
+        for an explicit arena build; the harness does not compare outputs across modes, so GC-vs-arena
+        parity is a separate test concern. Raw JSON is git-ignored; regenerate it with the command above.</p>
+
+        <h2 id="machine">Machine and toolchain</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Item</th><th>Value</th></tr></thead>
+            <tbody>
+              <tr><td>CPU</td><td>13th Gen Intel Core i3-1305U, 6 logical CPUs (2 threads/core), up to 4.5&nbsp;GHz</td></tr>
+              <tr><td>Caches</td><td>L1d 176&nbsp;KiB, L1i 288&nbsp;KiB, L2 3.3&nbsp;MiB, L3 10&nbsp;MiB</td></tr>
+              <tr><td>Memory</td><td>7.5&nbsp;GiB RAM (≈2.2&nbsp;GiB available at run start), 11&nbsp;GiB swap</td></tr>
+              <tr><td>OS / kernel</td><td>Pop!_OS 24.04 LTS, Linux 7.2.15 (x86_64)</td></tr>
+              <tr><td>Compilers</td><td>gcc/g++ 13.3.0 (C/C++ baselines), clang 18.1.3 (Leash LLVM backend), rustc 1.98.0</td></tr>
+              <tr><td>Runtime</td><td>Python 3.12.3 harness, Java 21 available for the JVM target (not part of this matrix)</td></tr>
+              <tr><td>Leash</td><td>2.4.6 self-hosted, default scoped arena, FNV-1a object/IR caches cleared before the run</td></tr>
+              <tr><td>Limits</td><td>1024&nbsp;MiB per child, 120&nbsp;s compile/run timeout, 9 runs per cell</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>The harness prefers GCC for the C/C++ baselines and falls back to Clang if GCC is missing; the
+        Leash compiler always drives clang because it emits LLVM IR. Compiler choice is part of the
+        comparison, not a constant across languages.</p>
+
+        <h2 id="coverage">Task coverage</h2>
+        <p>Nineteen Leash tasks are measured. C exists only for <code>fib</code>, <code>pi</code> and
+        <code>primes</code>; <code>ai_mlp</code> has only a Python reference (Python is not part of this
+        harness) and <code>allocstress</code> is Leash-only. “—” means no source exists, not a failure.</p>
+        <div class="table-wrap"><table>
+<thead><tr><th>Task</th><th>Leash</th><th>C</th><th>C++</th><th>Rust</th><th>What it measures</th></tr></thead>
+<tbody>
+<tr><td><code>ai_mlp</code></td><td>✓</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>two-layer MLP inference (Python reference only, not benchmarked)</td></tr>
+<tr><td><code>alloc_churn_loop</code></td><td>✓</td><td class="muted">—</td><td>✓</td><td>✓</td><td>vector + tostring churn per iteration</td></tr>
+<tr><td><code>allocstress</code></td><td>✓</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>allocator stress (Leash source only)</td></tr>
+<tr><td><code>fib</code></td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>recursive Fibonacci (call-heavy, O3/O4 unroll)</td></tr>
+<tr><td><code>fp_math</code></td><td>✓</td><td class="muted">—</td><td>✓</td><td>✓</td><td>floating-point math kernel</td></tr>
+<tr><td><code>hash_lookup</code></td><td>✓</td><td class="muted">—</td><td>✓</td><td>✓</td><td>20k string-keyed hash inserts/lookups</td></tr>
+<tr><td><code>matrix_mul</code></td><td>✓</td><td class="muted">—</td><td>✓</td><td>✓</td><td>128×128 integer matrix multiply</td></tr>
+<tr><td><code>matrix_transpose</code></td><td>✓</td><td class="muted">—</td><td>✓</td><td>✓</td><td>256×256 matrix transpose</td></tr>
+<tr><td><code>mem_copy</code></td><td>✓</td><td class="muted">—</td><td>✓</td><td>✓</td><td>1M-element linear copy</td></tr>
+<tr><td><code>pi</code></td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>pi computation</td></tr>
+<tr><td><code>primes</code></td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>1M prime sieve</td></tr>
+<tr><td><code>sort_int</code></td><td>✓</td><td class="muted">—</td><td>✓</td><td>✓</td><td>50k integer sort</td></tr>
+<tr><td><code>sort_string</code></td><td>✓</td><td class="muted">—</td><td>✓</td><td>✓</td><td>5k heap-string sort</td></tr>
+<tr><td><code>string_concat</code></td><td>✓</td><td class="muted">—</td><td>✓</td><td>✓</td><td>20k growing string concatenations</td></tr>
+<tr><td><code>string_reverse</code></td><td>✓</td><td class="muted">—</td><td>✓</td><td>✓</td><td>100k string reversals</td></tr>
+<tr><td><code>string_search</code></td><td>✓</td><td class="muted">—</td><td>✓</td><td>✓</td><td>repeated substring search</td></tr>
+<tr><td><code>struct_pack</code></td><td>✓</td><td class="muted">—</td><td>✓</td><td>✓</td><td>5k packed structs with manual sort</td></tr>
+<tr><td><code>vec_sort_float</code></td><td>✓</td><td class="muted">—</td><td>✓</td><td>✓</td><td>20k float vector sort</td></tr>
+<tr><td><code>vec_stress</code></td><td>✓</td><td class="muted">—</td><td>✓</td><td>✓</td><td>200k vector pushes</td></tr>
+</tbody></table></div>
+
+        <h2 id="wall-time">Run time — median wall clock</h2>
+        <div class="table-wrap"><table>
+<thead><tr><th>Task</th><th>Leash O0</th><th>Leash O1</th><th>Leash O2</th><th>Leash O3</th><th>Leash O4</th><th>Leash Os</th><th>Leash Oz</th><th>C O0</th><th>C O1</th><th>C O2</th><th>C O3</th><th>C++ O0</th><th>C++ O1</th><th>C++ O2</th><th>C++ O3</th><th>Rust O0</th><th>Rust O1</th><th>Rust O2</th><th>Rust O3</th></tr></thead>
+<tbody>
+<tr><td><code>ai_mlp</code></td><td>9.85&nbsp;ms</td><td>11.49&nbsp;ms</td><td>5.35&nbsp;ms</td><td>5.49&nbsp;ms</td><td>5.35&nbsp;ms</td><td>11.08&nbsp;ms</td><td>7.28&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td></tr>
+<tr><td><code>alloc_churn_loop</code></td><td>78.65&nbsp;ms</td><td>45.11&nbsp;ms</td><td>46.91&nbsp;ms</td><td>47.56&nbsp;ms</td><td>46.06&nbsp;ms</td><td>37.65&nbsp;ms</td><td>51.02&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>64.72&nbsp;ms</td><td>21.36&nbsp;ms</td><td>12.64&nbsp;ms</td><td>15.20&nbsp;ms</td><td>26.05&nbsp;ms</td><td>16.37&nbsp;ms</td><td>14.72&nbsp;ms</td><td>14.52&nbsp;ms</td></tr>
+<tr><td><code>allocstress</code></td><td>69.89&nbsp;ms</td><td>37.46&nbsp;ms</td><td>45.55&nbsp;ms</td><td>35.72&nbsp;ms</td><td>33.42&nbsp;ms</td><td>33.63&nbsp;ms</td><td>48.73&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td></tr>
+<tr><td><code>fib</code></td><td>497.80&nbsp;ms</td><td>284.65&nbsp;ms</td><td>319.01&nbsp;ms</td><td>6.64&nbsp;ms</td><td>7.57&nbsp;ms</td><td>316.56&nbsp;ms</td><td>279.00&nbsp;ms</td><td>701.22&nbsp;ms</td><td>432.84&nbsp;ms</td><td>152.66&nbsp;ms</td><td>158.17&nbsp;ms</td><td>702.71&nbsp;ms</td><td>426.71&nbsp;ms</td><td>153.31&nbsp;ms</td><td>166.89&nbsp;ms</td><td>771.40&nbsp;ms</td><td>236.13&nbsp;ms</td><td>270.77&nbsp;ms</td><td>261.75&nbsp;ms</td></tr>
+<tr><td><code>fp_math</code></td><td>16.60&nbsp;ms</td><td>12.96&nbsp;ms</td><td>18.73&nbsp;ms</td><td>13.10&nbsp;ms</td><td>11.90&nbsp;ms</td><td>18.25&nbsp;ms</td><td>17.87&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>7.74&nbsp;ms</td><td>5.39&nbsp;ms</td><td>8.16&nbsp;ms</td><td>9.43&nbsp;ms</td><td>9.17&nbsp;ms</td><td>8.20&nbsp;ms</td><td>3.92&nbsp;ms</td><td>3.10&nbsp;ms</td></tr>
+<tr><td><code>hash_lookup</code></td><td>17.43&nbsp;ms</td><td>22.44&nbsp;ms</td><td>17.47&nbsp;ms</td><td>17.21&nbsp;ms</td><td>12.37&nbsp;ms</td><td>22.98&nbsp;ms</td><td>19.59&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>21.29&nbsp;ms</td><td>10.27&nbsp;ms</td><td>9.04&nbsp;ms</td><td>16.28&nbsp;ms</td><td>24.68&nbsp;ms</td><td>12.78&nbsp;ms</td><td>11.24&nbsp;ms</td><td>12.27&nbsp;ms</td></tr>
+<tr><td><code>matrix_mul</code></td><td>108.41&nbsp;ms</td><td>72.49&nbsp;ms</td><td>72.70&nbsp;ms</td><td>54.37&nbsp;ms</td><td>64.15&nbsp;ms</td><td>63.36&nbsp;ms</td><td>66.52&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>15.43&nbsp;ms</td><td>10.41&nbsp;ms</td><td>10.14&nbsp;ms</td><td>11.89&nbsp;ms</td><td>42.42&nbsp;ms</td><td>9.08&nbsp;ms</td><td>8.15&nbsp;ms</td><td>3.91&nbsp;ms</td></tr>
+<tr><td><code>matrix_transpose</code></td><td>19.41&nbsp;ms</td><td>17.40&nbsp;ms</td><td>16.20&nbsp;ms</td><td>17.85&nbsp;ms</td><td>17.25&nbsp;ms</td><td>19.42&nbsp;ms</td><td>17.39&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>5.59&nbsp;ms</td><td>5.84&nbsp;ms</td><td>5.15&nbsp;ms</td><td>6.14&nbsp;ms</td><td>6.47&nbsp;ms</td><td>6.66&nbsp;ms</td><td>3.88&nbsp;ms</td><td>4.08&nbsp;ms</td></tr>
+<tr><td><code>mem_copy</code></td><td>98.56&nbsp;ms</td><td>51.77&nbsp;ms</td><td>47.86&nbsp;ms</td><td>49.26&nbsp;ms</td><td>58.17&nbsp;ms</td><td>57.49&nbsp;ms</td><td>67.04&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>43.67&nbsp;ms</td><td>33.26&nbsp;ms</td><td>27.61&nbsp;ms</td><td>31.72&nbsp;ms</td><td>42.60&nbsp;ms</td><td>27.07&nbsp;ms</td><td>31.67&nbsp;ms</td><td>39.33&nbsp;ms</td></tr>
+<tr><td><code>pi</code></td><td>49.41&nbsp;ms</td><td>24.18&nbsp;ms</td><td>26.53&nbsp;ms</td><td>25.03&nbsp;ms</td><td>21.51&nbsp;ms</td><td>20.37&nbsp;ms</td><td>22.16&nbsp;ms</td><td>39.51&nbsp;ms</td><td>29.91&nbsp;ms</td><td>27.72&nbsp;ms</td><td>48.10&nbsp;ms</td><td>44.14&nbsp;ms</td><td>34.36&nbsp;ms</td><td>36.22&nbsp;ms</td><td>33.96&nbsp;ms</td><td>85.99&nbsp;ms</td><td>23.25&nbsp;ms</td><td>24.82&nbsp;ms</td><td>18.51&nbsp;ms</td></tr>
+<tr><td><code>primes</code></td><td>190.86&nbsp;ms</td><td>83.18&nbsp;ms</td><td>76.14&nbsp;ms</td><td>92.20&nbsp;ms</td><td>51.39&nbsp;ms</td><td>66.56&nbsp;ms</td><td>65.43&nbsp;ms</td><td>8.23&nbsp;ms</td><td>5.34&nbsp;ms</td><td>4.77&nbsp;ms</td><td>5.03&nbsp;ms</td><td>98.89&nbsp;ms</td><td>9.76&nbsp;ms</td><td>7.80&nbsp;ms</td><td>7.30&nbsp;ms</td><td>22.33&nbsp;ms</td><td>8.29&nbsp;ms</td><td>5.25&nbsp;ms</td><td>4.98&nbsp;ms</td></tr>
+<tr><td><code>sort_int</code></td><td>70.61&nbsp;ms</td><td>46.36&nbsp;ms</td><td>43.30&nbsp;ms</td><td>43.25&nbsp;ms</td><td>44.10&nbsp;ms</td><td>40.72&nbsp;ms</td><td>42.47&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>11.61&nbsp;ms</td><td>10.47&nbsp;ms</td><td>7.80&nbsp;ms</td><td>7.50&nbsp;ms</td><td>16.07&nbsp;ms</td><td>6.38&nbsp;ms</td><td>7.71&nbsp;ms</td><td>8.78&nbsp;ms</td></tr>
+<tr><td><code>sort_string</code></td><td>25.64&nbsp;ms</td><td>16.75&nbsp;ms</td><td>16.39&nbsp;ms</td><td>20.52&nbsp;ms</td><td>30.34&nbsp;ms</td><td>19.70&nbsp;ms</td><td>15.03&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>19.83&nbsp;ms</td><td>6.80&nbsp;ms</td><td>7.48&nbsp;ms</td><td>12.73&nbsp;ms</td><td>7.44&nbsp;ms</td><td>4.71&nbsp;ms</td><td>3.86&nbsp;ms</td><td>4.31&nbsp;ms</td></tr>
+<tr><td><code>string_concat</code></td><td>16.36&nbsp;ms</td><td>11.00&nbsp;ms</td><td>7.31&nbsp;ms</td><td>12.08&nbsp;ms</td><td>9.87&nbsp;ms</td><td>9.12&nbsp;ms</td><td>11.59&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>4.87&nbsp;ms</td><td>3.89&nbsp;ms</td><td>4.80&nbsp;ms</td><td>3.77&nbsp;ms</td><td>8.42&nbsp;ms</td><td>4.60&nbsp;ms</td><td>4.68&nbsp;ms</td><td>4.30&nbsp;ms</td></tr>
+<tr><td><code>string_reverse</code></td><td>15.36&nbsp;ms</td><td>5.92&nbsp;ms</td><td>9.77&nbsp;ms</td><td>11.93&nbsp;ms</td><td>10.76&nbsp;ms</td><td>14.17&nbsp;ms</td><td>12.52&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>6.93&nbsp;ms</td><td>4.07&nbsp;ms</td><td>3.60&nbsp;ms</td><td>3.87&nbsp;ms</td><td>11.37&nbsp;ms</td><td>4.38&nbsp;ms</td><td>3.41&nbsp;ms</td><td>3.77&nbsp;ms</td></tr>
+<tr><td><code>string_search</code></td><td>11.18&nbsp;ms</td><td>7.17&nbsp;ms</td><td>9.40&nbsp;ms</td><td>13.74&nbsp;ms</td><td>10.44&nbsp;ms</td><td>6.81&nbsp;ms</td><td>12.50&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>8.11&nbsp;ms</td><td>6.89&nbsp;ms</td><td>7.41&nbsp;ms</td><td>10.08&nbsp;ms</td><td>19.09&nbsp;ms</td><td>5.07&nbsp;ms</td><td>6.82&nbsp;ms</td><td>3.25&nbsp;ms</td></tr>
+<tr><td><code>struct_pack</code></td><td>17.02&nbsp;ms</td><td>13.72&nbsp;ms</td><td>12.52&nbsp;ms</td><td>12.11&nbsp;ms</td><td>10.87&nbsp;ms</td><td>14.38&nbsp;ms</td><td>17.61&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>4.55&nbsp;ms</td><td>3.54&nbsp;ms</td><td>3.86&nbsp;ms</td><td>3.63&nbsp;ms</td><td>11.03&nbsp;ms</td><td>6.70&nbsp;ms</td><td>4.22&nbsp;ms</td><td>4.98&nbsp;ms</td></tr>
+<tr><td><code>vec_sort_float</code></td><td>28.08&nbsp;ms</td><td>17.55&nbsp;ms</td><td>20.50&nbsp;ms</td><td>17.82&nbsp;ms</td><td>20.37&nbsp;ms</td><td>21.14&nbsp;ms</td><td>21.77&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>6.88&nbsp;ms</td><td>5.24&nbsp;ms</td><td>5.89&nbsp;ms</td><td>6.54&nbsp;ms</td><td>14.36&nbsp;ms</td><td>4.61&nbsp;ms</td><td>4.38&nbsp;ms</td><td>10.52&nbsp;ms</td></tr>
+<tr><td><code>vec_stress</code></td><td>23.54&nbsp;ms</td><td>17.08&nbsp;ms</td><td>19.00&nbsp;ms</td><td>14.42&nbsp;ms</td><td>16.02&nbsp;ms</td><td>21.24&nbsp;ms</td><td>17.48&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>9.34&nbsp;ms</td><td>6.90&nbsp;ms</td><td>6.00&nbsp;ms</td><td>4.59&nbsp;ms</td><td>10.67&nbsp;ms</td><td>6.75&nbsp;ms</td><td>6.24&nbsp;ms</td><td>7.31&nbsp;ms</td></tr>
+</tbody></table></div>
+<p class="caption">Lower is better. Min, max and standard deviation appear in the variability table below.</p>
+
+        <h2 id="variability">Run-time variability (Leash O4)</h2>
+        <p>The same nine samples summarised as median, minimum, maximum, standard deviation and relative
+        spread. Tasks with sub-millisecond runtimes are the most noise-sensitive.</p>
+        <div class="table-wrap"><table>
+<thead><tr><th>Task (Leash O4, default arena)</th><th>Median</th><th>Min</th><th>Max</th><th>σ</th><th>σ / median</th><th>Peak RSS</th><th>Runs</th></tr></thead>
+<tbody>
+<tr><td><code>ai_mlp</code></td><td>5.35&nbsp;ms</td><td>4.28&nbsp;ms</td><td>7.57&nbsp;ms</td><td>1.02&nbsp;ms</td><td>19.1&nbsp;%</td><td>6.8&nbsp;MB</td><td>9</td></tr>
+<tr><td><code>alloc_churn_loop</code></td><td>46.06&nbsp;ms</td><td>34.22&nbsp;ms</td><td>62.83&nbsp;ms</td><td>11.57&nbsp;ms</td><td>25.1&nbsp;%</td><td>17.4&nbsp;MB</td><td>9</td></tr>
+<tr><td><code>allocstress</code></td><td>33.42&nbsp;ms</td><td>26.09&nbsp;ms</td><td>48.16&nbsp;ms</td><td>6.68&nbsp;ms</td><td>20.0&nbsp;%</td><td>6.7&nbsp;MB</td><td>9</td></tr>
+<tr><td><code>fib</code></td><td>7.57&nbsp;ms</td><td>5.12&nbsp;ms</td><td>11.33&nbsp;ms</td><td>1.85&nbsp;ms</td><td>24.4&nbsp;%</td><td>6.7&nbsp;MB</td><td>9</td></tr>
+<tr><td><code>fp_math</code></td><td>11.90&nbsp;ms</td><td>7.62&nbsp;ms</td><td>23.56&nbsp;ms</td><td>5.27&nbsp;ms</td><td>44.2&nbsp;%</td><td>7.4&nbsp;MB</td><td>9</td></tr>
+<tr><td><code>hash_lookup</code></td><td>12.37&nbsp;ms</td><td>8.54&nbsp;ms</td><td>22.38&nbsp;ms</td><td>4.15&nbsp;ms</td><td>33.5&nbsp;%</td><td>7.8&nbsp;MB</td><td>9</td></tr>
+<tr><td><code>matrix_mul</code></td><td>64.15&nbsp;ms</td><td>43.60&nbsp;ms</td><td>78.30&nbsp;ms</td><td>11.07&nbsp;ms</td><td>17.3&nbsp;%</td><td>7.0&nbsp;MB</td><td>9</td></tr>
+<tr><td><code>matrix_transpose</code></td><td>17.25&nbsp;ms</td><td>8.16&nbsp;ms</td><td>23.47&nbsp;ms</td><td>4.49&nbsp;ms</td><td>26.0&nbsp;%</td><td>7.2&nbsp;MB</td><td>9</td></tr>
+<tr><td><code>mem_copy</code></td><td>58.17&nbsp;ms</td><td>42.82&nbsp;ms</td><td>85.60&nbsp;ms</td><td>12.62&nbsp;ms</td><td>21.7&nbsp;%</td><td>14.3&nbsp;MB</td><td>9</td></tr>
+<tr><td><code>pi</code></td><td>21.51&nbsp;ms</td><td>13.92&nbsp;ms</td><td>31.88&nbsp;ms</td><td>6.42&nbsp;ms</td><td>29.8&nbsp;%</td><td>6.8&nbsp;MB</td><td>9</td></tr>
+<tr><td><code>primes</code></td><td>51.39&nbsp;ms</td><td>47.64&nbsp;ms</td><td>91.81&nbsp;ms</td><td>14.66&nbsp;ms</td><td>28.5&nbsp;%</td><td>7.4&nbsp;MB</td><td>9</td></tr>
+<tr><td><code>sort_int</code></td><td>44.10&nbsp;ms</td><td>39.98&nbsp;ms</td><td>47.68&nbsp;ms</td><td>2.21&nbsp;ms</td><td>5.0&nbsp;%</td><td>6.9&nbsp;MB</td><td>9</td></tr>
+<tr><td><code>sort_string</code></td><td>30.34&nbsp;ms</td><td>16.53&nbsp;ms</td><td>34.59&nbsp;ms</td><td>6.37&nbsp;ms</td><td>21.0&nbsp;%</td><td>7.0&nbsp;MB</td><td>9</td></tr>
+<tr><td><code>string_concat</code></td><td>9.87&nbsp;ms</td><td>6.78&nbsp;ms</td><td>19.10&nbsp;ms</td><td>3.88&nbsp;ms</td><td>39.3&nbsp;%</td><td>7.0&nbsp;MB</td><td>9</td></tr>
+<tr><td><code>string_reverse</code></td><td>10.76&nbsp;ms</td><td>6.16&nbsp;ms</td><td>17.91&nbsp;ms</td><td>3.46&nbsp;ms</td><td>32.2&nbsp;%</td><td>7.2&nbsp;MB</td><td>9</td></tr>
+<tr><td><code>string_search</code></td><td>10.44&nbsp;ms</td><td>5.09&nbsp;ms</td><td>17.92&nbsp;ms</td><td>4.80&nbsp;ms</td><td>45.9&nbsp;%</td><td>7.0&nbsp;MB</td><td>9</td></tr>
+<tr><td><code>struct_pack</code></td><td>10.87&nbsp;ms</td><td>7.64&nbsp;ms</td><td>16.01&nbsp;ms</td><td>2.47&nbsp;ms</td><td>22.7&nbsp;%</td><td>7.0&nbsp;MB</td><td>9</td></tr>
+<tr><td><code>vec_sort_float</code></td><td>20.37&nbsp;ms</td><td>13.48&nbsp;ms</td><td>46.79&nbsp;ms</td><td>10.05&nbsp;ms</td><td>49.4&nbsp;%</td><td>6.8&nbsp;MB</td><td>9</td></tr>
+<tr><td><code>vec_stress</code></td><td>16.02&nbsp;ms</td><td>12.65&nbsp;ms</td><td>30.03&nbsp;ms</td><td>5.49&nbsp;ms</td><td>34.3&nbsp;%</td><td>7.4&nbsp;MB</td><td>9</td></tr>
+</tbody></table></div>
+
+        <h2 id="cpu-time">Median CPU time (user + system)</h2>
+        <div class="table-wrap"><table>
+<thead><tr><th>Task</th><th>Leash O0</th><th>Leash O1</th><th>Leash O2</th><th>Leash O3</th><th>Leash O4</th><th>Leash Os</th><th>Leash Oz</th><th>C O0</th><th>C O1</th><th>C O2</th><th>C O3</th><th>C++ O0</th><th>C++ O1</th><th>C++ O2</th><th>C++ O3</th><th>Rust O0</th><th>Rust O1</th><th>Rust O2</th><th>Rust O3</th></tr></thead>
+<tbody>
+<tr><td><code>ai_mlp</code></td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td></tr>
+<tr><td><code>alloc_churn_loop</code></td><td>70.00&nbsp;ms</td><td>30.00&nbsp;ms</td><td>30.00&nbsp;ms</td><td>30.00&nbsp;ms</td><td>30.00&nbsp;ms</td><td>30.00&nbsp;ms</td><td>40.00&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>60.00&nbsp;ms</td><td>10.00&nbsp;ms</td><td>10.00&nbsp;ms</td><td>10.00&nbsp;ms</td><td>20.00&nbsp;ms</td><td>10.00&nbsp;ms</td><td>10.00&nbsp;ms</td><td>10.00&nbsp;ms</td></tr>
+<tr><td><code>allocstress</code></td><td>60.00&nbsp;ms</td><td>30.00&nbsp;ms</td><td>40.00&nbsp;ms</td><td>20.00&nbsp;ms</td><td>20.00&nbsp;ms</td><td>20.00&nbsp;ms</td><td>30.00&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td></tr>
+<tr><td><code>fib</code></td><td>490.00&nbsp;ms</td><td>270.00&nbsp;ms</td><td>310.00&nbsp;ms</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>310.00&nbsp;ms</td><td>270.00&nbsp;ms</td><td>690.00&nbsp;ms</td><td>430.00&nbsp;ms</td><td>140.00&nbsp;ms</td><td>150.00&nbsp;ms</td><td>690.00&nbsp;ms</td><td>420.00&nbsp;ms</td><td>150.00&nbsp;ms</td><td>160.00&nbsp;ms</td><td>760.00&nbsp;ms</td><td>230.00&nbsp;ms</td><td>260.00&nbsp;ms</td><td>250.00&nbsp;ms</td></tr>
+<tr><td><code>fp_math</code></td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>10.00&nbsp;ms</td><td>0.0&nbsp;µs</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td></tr>
+<tr><td><code>hash_lookup</code></td><td>10.00&nbsp;ms</td><td>10.00&nbsp;ms</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>10.00&nbsp;ms</td><td>0.0&nbsp;µs</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>10.00&nbsp;ms</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>10.00&nbsp;ms</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td></tr>
+<tr><td><code>matrix_mul</code></td><td>100.00&nbsp;ms</td><td>60.00&nbsp;ms</td><td>60.00&nbsp;ms</td><td>40.00&nbsp;ms</td><td>50.00&nbsp;ms</td><td>50.00&nbsp;ms</td><td>60.00&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>10.00&nbsp;ms</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>30.00&nbsp;ms</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td></tr>
+<tr><td><code>matrix_transpose</code></td><td>10.00&nbsp;ms</td><td>0.0&nbsp;µs</td><td>10.00&nbsp;ms</td><td>10.00&nbsp;ms</td><td>0.0&nbsp;µs</td><td>10.00&nbsp;ms</td><td>10.00&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td></tr>
+<tr><td><code>mem_copy</code></td><td>90.00&nbsp;ms</td><td>40.00&nbsp;ms</td><td>30.00&nbsp;ms</td><td>40.00&nbsp;ms</td><td>40.00&nbsp;ms</td><td>50.00&nbsp;ms</td><td>50.00&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>30.00&nbsp;ms</td><td>20.00&nbsp;ms</td><td>20.00&nbsp;ms</td><td>20.00&nbsp;ms</td><td>30.00&nbsp;ms</td><td>20.00&nbsp;ms</td><td>20.00&nbsp;ms</td><td>30.00&nbsp;ms</td></tr>
+<tr><td><code>pi</code></td><td>30.00&nbsp;ms</td><td>10.00&nbsp;ms</td><td>20.00&nbsp;ms</td><td>10.00&nbsp;ms</td><td>10.00&nbsp;ms</td><td>10.00&nbsp;ms</td><td>10.00&nbsp;ms</td><td>30.00&nbsp;ms</td><td>20.00&nbsp;ms</td><td>20.00&nbsp;ms</td><td>20.00&nbsp;ms</td><td>30.00&nbsp;ms</td><td>20.00&nbsp;ms</td><td>20.00&nbsp;ms</td><td>20.00&nbsp;ms</td><td>70.00&nbsp;ms</td><td>10.00&nbsp;ms</td><td>20.00&nbsp;ms</td><td>10.00&nbsp;ms</td></tr>
+<tr><td><code>primes</code></td><td>160.00&nbsp;ms</td><td>70.00&nbsp;ms</td><td>60.00&nbsp;ms</td><td>80.00&nbsp;ms</td><td>40.00&nbsp;ms</td><td>60.00&nbsp;ms</td><td>60.00&nbsp;ms</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>80.00&nbsp;ms</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>10.00&nbsp;ms</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td></tr>
+<tr><td><code>sort_int</code></td><td>60.00&nbsp;ms</td><td>30.00&nbsp;ms</td><td>30.00&nbsp;ms</td><td>30.00&nbsp;ms</td><td>30.00&nbsp;ms</td><td>30.00&nbsp;ms</td><td>30.00&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>10.00&nbsp;ms</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td></tr>
+<tr><td><code>sort_string</code></td><td>10.00&nbsp;ms</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>10.00&nbsp;ms</td><td>10.00&nbsp;ms</td><td>0.0&nbsp;µs</td><td>10.00&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td></tr>
+<tr><td><code>string_concat</code></td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td></tr>
+<tr><td><code>string_reverse</code></td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td></tr>
+<tr><td><code>string_search</code></td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>10.00&nbsp;ms</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td></tr>
+<tr><td><code>struct_pack</code></td><td>10.00&nbsp;ms</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td></tr>
+<tr><td><code>vec_sort_float</code></td><td>20.00&nbsp;ms</td><td>10.00&nbsp;ms</td><td>10.00&nbsp;ms</td><td>10.00&nbsp;ms</td><td>10.00&nbsp;ms</td><td>10.00&nbsp;ms</td><td>10.00&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>10.00&nbsp;ms</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td></tr>
+<tr><td><code>vec_stress</code></td><td>10.00&nbsp;ms</td><td>10.00&nbsp;ms</td><td>10.00&nbsp;ms</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>10.00&nbsp;ms</td><td>10.00&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td><td>0.0&nbsp;µs</td></tr>
+</tbody></table></div>
+<p class="caption">GNU time reports CPU in 10 ms steps; short tasks round to zero.</p>
+
+        <h2 id="compile-time">Compile time — single shot</h2>
+        <div class="table-wrap"><table>
+<thead><tr><th>Task</th><th>Leash O0</th><th>Leash O1</th><th>Leash O2</th><th>Leash O3</th><th>Leash O4</th><th>Leash Os</th><th>Leash Oz</th><th>C O0</th><th>C O1</th><th>C O2</th><th>C O3</th><th>C++ O0</th><th>C++ O1</th><th>C++ O2</th><th>C++ O3</th><th>Rust O0</th><th>Rust O1</th><th>Rust O2</th><th>Rust O3</th></tr></thead>
+<tbody>
+<tr><td><code>ai_mlp</code></td><td>1.462&nbsp;s</td><td>6.887&nbsp;s</td><td>6.424&nbsp;s</td><td>2.620&nbsp;s</td><td>306.77&nbsp;ms</td><td>172.74&nbsp;ms</td><td>191.46&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td></tr>
+<tr><td><code>alloc_churn_loop</code></td><td>131.15&nbsp;ms</td><td>127.51&nbsp;ms</td><td>154.51&nbsp;ms</td><td>453.64&nbsp;ms</td><td>415.48&nbsp;ms</td><td>150.54&nbsp;ms</td><td>126.96&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>397.38&nbsp;ms</td><td>360.39&nbsp;ms</td><td>348.30&nbsp;ms</td><td>385.65&nbsp;ms</td><td>417.56&nbsp;ms</td><td>132.69&nbsp;ms</td><td>126.16&nbsp;ms</td><td>123.94&nbsp;ms</td></tr>
+<tr><td><code>allocstress</code></td><td>112.32&nbsp;ms</td><td>165.68&nbsp;ms</td><td>155.00&nbsp;ms</td><td>611.03&nbsp;ms</td><td>516.08&nbsp;ms</td><td>151.90&nbsp;ms</td><td>198.76&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td></tr>
+<tr><td><code>fib</code></td><td>166.59&nbsp;ms</td><td>118.69&nbsp;ms</td><td>120.88&nbsp;ms</td><td>234.63&nbsp;ms</td><td>539.38&nbsp;ms</td><td>163.88&nbsp;ms</td><td>148.61&nbsp;ms</td><td>75.89&nbsp;ms</td><td>49.45&nbsp;ms</td><td>77.43&nbsp;ms</td><td>84.24&nbsp;ms</td><td>59.50&nbsp;ms</td><td>55.79&nbsp;ms</td><td>84.78&nbsp;ms</td><td>89.16&nbsp;ms</td><td>81.98&nbsp;ms</td><td>99.80&nbsp;ms</td><td>108.60&nbsp;ms</td><td>120.80&nbsp;ms</td></tr>
+<tr><td><code>fp_math</code></td><td>118.88&nbsp;ms</td><td>151.70&nbsp;ms</td><td>136.62&nbsp;ms</td><td>418.78&nbsp;ms</td><td>415.29&nbsp;ms</td><td>178.34&nbsp;ms</td><td>185.91&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>281.67&nbsp;ms</td><td>269.33&nbsp;ms</td><td>351.03&nbsp;ms</td><td>396.95&nbsp;ms</td><td>169.30&nbsp;ms</td><td>147.91&nbsp;ms</td><td>135.61&nbsp;ms</td><td>119.41&nbsp;ms</td></tr>
+<tr><td><code>hash_lookup</code></td><td>94.60&nbsp;ms</td><td>100.13&nbsp;ms</td><td>213.04&nbsp;ms</td><td>456.94&nbsp;ms</td><td>516.57&nbsp;ms</td><td>161.81&nbsp;ms</td><td>157.35&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>447.30&nbsp;ms</td><td>350.47&nbsp;ms</td><td>444.74&nbsp;ms</td><td>491.28&nbsp;ms</td><td>155.27&nbsp;ms</td><td>296.30&nbsp;ms</td><td>328.04&nbsp;ms</td><td>365.00&nbsp;ms</td></tr>
+<tr><td><code>matrix_mul</code></td><td>172.60&nbsp;ms</td><td>219.83&nbsp;ms</td><td>142.54&nbsp;ms</td><td>370.18&nbsp;ms</td><td>396.45&nbsp;ms</td><td>173.85&nbsp;ms</td><td>244.49&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>241.21&nbsp;ms</td><td>273.23&nbsp;ms</td><td>221.27&nbsp;ms</td><td>249.08&nbsp;ms</td><td>189.55&nbsp;ms</td><td>134.60&nbsp;ms</td><td>132.57&nbsp;ms</td><td>171.23&nbsp;ms</td></tr>
+<tr><td><code>matrix_transpose</code></td><td>101.44&nbsp;ms</td><td>147.20&nbsp;ms</td><td>158.58&nbsp;ms</td><td>467.33&nbsp;ms</td><td>461.69&nbsp;ms</td><td>153.76&nbsp;ms</td><td>179.42&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>204.71&nbsp;ms</td><td>229.14&nbsp;ms</td><td>222.86&nbsp;ms</td><td>246.08&nbsp;ms</td><td>107.02&nbsp;ms</td><td>163.08&nbsp;ms</td><td>164.09&nbsp;ms</td><td>168.50&nbsp;ms</td></tr>
+<tr><td><code>mem_copy</code></td><td>194.76&nbsp;ms</td><td>117.37&nbsp;ms</td><td>127.33&nbsp;ms</td><td>384.67&nbsp;ms</td><td>380.46&nbsp;ms</td><td>164.88&nbsp;ms</td><td>138.83&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>216.25&nbsp;ms</td><td>383.44&nbsp;ms</td><td>280.50&nbsp;ms</td><td>340.99&nbsp;ms</td><td>171.45&nbsp;ms</td><td>161.93&nbsp;ms</td><td>199.46&nbsp;ms</td><td>236.72&nbsp;ms</td></tr>
+<tr><td><code>pi</code></td><td>224.47&nbsp;ms</td><td>184.21&nbsp;ms</td><td>117.76&nbsp;ms</td><td>218.63&nbsp;ms</td><td>225.74&nbsp;ms</td><td>119.07&nbsp;ms</td><td>97.13&nbsp;ms</td><td>32.17&nbsp;ms</td><td>57.53&nbsp;ms</td><td>64.07&nbsp;ms</td><td>72.77&nbsp;ms</td><td>87.94&nbsp;ms</td><td>104.41&nbsp;ms</td><td>110.61&nbsp;ms</td><td>110.26&nbsp;ms</td><td>98.56&nbsp;ms</td><td>80.19&nbsp;ms</td><td>94.04&nbsp;ms</td><td>152.88&nbsp;ms</td></tr>
+<tr><td><code>primes</code></td><td>116.20&nbsp;ms</td><td>134.82&nbsp;ms</td><td>125.12&nbsp;ms</td><td>324.85&nbsp;ms</td><td>347.66&nbsp;ms</td><td>107.75&nbsp;ms</td><td>109.45&nbsp;ms</td><td>60.30&nbsp;ms</td><td>54.18&nbsp;ms</td><td>60.10&nbsp;ms</td><td>94.12&nbsp;ms</td><td>229.51&nbsp;ms</td><td>248.69&nbsp;ms</td><td>263.87&nbsp;ms</td><td>265.24&nbsp;ms</td><td>93.55&nbsp;ms</td><td>128.92&nbsp;ms</td><td>139.27&nbsp;ms</td><td>132.57&nbsp;ms</td></tr>
+<tr><td><code>sort_int</code></td><td>88.47&nbsp;ms</td><td>161.50&nbsp;ms</td><td>153.30&nbsp;ms</td><td>483.68&nbsp;ms</td><td>440.39&nbsp;ms</td><td>142.29&nbsp;ms</td><td>119.14&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>257.63&nbsp;ms</td><td>320.71&nbsp;ms</td><td>319.03&nbsp;ms</td><td>362.48&nbsp;ms</td><td>120.15&nbsp;ms</td><td>181.94&nbsp;ms</td><td>165.92&nbsp;ms</td><td>286.00&nbsp;ms</td></tr>
+<tr><td><code>sort_string</code></td><td>204.95&nbsp;ms</td><td>242.34&nbsp;ms</td><td>339.79&nbsp;ms</td><td>954.27&nbsp;ms</td><td>856.40&nbsp;ms</td><td>329.84&nbsp;ms</td><td>274.29&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>659.65&nbsp;ms</td><td>932.14&nbsp;ms</td><td>919.13&nbsp;ms</td><td>941.08&nbsp;ms</td><td>146.65&nbsp;ms</td><td>289.09&nbsp;ms</td><td>267.97&nbsp;ms</td><td>266.24&nbsp;ms</td></tr>
+<tr><td><code>string_concat</code></td><td>175.36&nbsp;ms</td><td>167.35&nbsp;ms</td><td>178.02&nbsp;ms</td><td>501.46&nbsp;ms</td><td>441.21&nbsp;ms</td><td>110.61&nbsp;ms</td><td>139.04&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>325.23&nbsp;ms</td><td>268.09&nbsp;ms</td><td>320.60&nbsp;ms</td><td>246.92&nbsp;ms</td><td>99.88&nbsp;ms</td><td>103.40&nbsp;ms</td><td>160.67&nbsp;ms</td><td>165.69&nbsp;ms</td></tr>
+<tr><td><code>string_reverse</code></td><td>128.17&nbsp;ms</td><td>123.17&nbsp;ms</td><td>97.25&nbsp;ms</td><td>416.13&nbsp;ms</td><td>423.33&nbsp;ms</td><td>209.02&nbsp;ms</td><td>159.83&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>213.68&nbsp;ms</td><td>214.91&nbsp;ms</td><td>233.56&nbsp;ms</td><td>203.46&nbsp;ms</td><td>101.05&nbsp;ms</td><td>225.36&nbsp;ms</td><td>268.50&nbsp;ms</td><td>366.26&nbsp;ms</td></tr>
+<tr><td><code>string_search</code></td><td>178.57&nbsp;ms</td><td>181.32&nbsp;ms</td><td>169.20&nbsp;ms</td><td>470.30&nbsp;ms</td><td>547.97&nbsp;ms</td><td>148.46&nbsp;ms</td><td>148.91&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>364.20&nbsp;ms</td><td>469.94&nbsp;ms</td><td>345.38&nbsp;ms</td><td>341.05&nbsp;ms</td><td>141.70&nbsp;ms</td><td>230.68&nbsp;ms</td><td>219.78&nbsp;ms</td><td>197.33&nbsp;ms</td></tr>
+<tr><td><code>struct_pack</code></td><td>132.81&nbsp;ms</td><td>182.60&nbsp;ms</td><td>221.47&nbsp;ms</td><td>795.85&nbsp;ms</td><td>963.83&nbsp;ms</td><td>196.51&nbsp;ms</td><td>252.79&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>193.20&nbsp;ms</td><td>211.32&nbsp;ms</td><td>208.73&nbsp;ms</td><td>189.31&nbsp;ms</td><td>249.30&nbsp;ms</td><td>173.70&nbsp;ms</td><td>243.80&nbsp;ms</td><td>181.37&nbsp;ms</td></tr>
+<tr><td><code>vec_sort_float</code></td><td>153.28&nbsp;ms</td><td>141.38&nbsp;ms</td><td>146.22&nbsp;ms</td><td>387.47&nbsp;ms</td><td>415.53&nbsp;ms</td><td>124.05&nbsp;ms</td><td>141.41&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>191.88&nbsp;ms</td><td>230.14&nbsp;ms</td><td>356.22&nbsp;ms</td><td>234.52&nbsp;ms</td><td>156.32&nbsp;ms</td><td>145.16&nbsp;ms</td><td>211.68&nbsp;ms</td><td>183.40&nbsp;ms</td></tr>
+<tr><td><code>vec_stress</code></td><td>157.53&nbsp;ms</td><td>138.69&nbsp;ms</td><td>123.46&nbsp;ms</td><td>401.67&nbsp;ms</td><td>593.37&nbsp;ms</td><td>118.04&nbsp;ms</td><td>153.89&nbsp;ms</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>426.80&nbsp;ms</td><td>204.53&nbsp;ms</td><td>312.06&nbsp;ms</td><td>399.02&nbsp;ms</td><td>124.44&nbsp;ms</td><td>136.11&nbsp;ms</td><td>204.94&nbsp;ms</td><td>150.17&nbsp;ms</td></tr>
+</tbody></table></div>
+<p class="caption">Warm runtime objects are reused after the first compile per level; this is a normal developer workflow, not a fully cold measurement for every cell.</p>
+
+        <h2 id="rss">Peak RSS (max over runs)</h2>
+        <div class="table-wrap"><table>
+<thead><tr><th>Task</th><th>Leash O0</th><th>Leash O1</th><th>Leash O2</th><th>Leash O3</th><th>Leash O4</th><th>Leash Os</th><th>Leash Oz</th><th>C O0</th><th>C O1</th><th>C O2</th><th>C O3</th><th>C++ O0</th><th>C++ O1</th><th>C++ O2</th><th>C++ O3</th><th>Rust O0</th><th>Rust O1</th><th>Rust O2</th><th>Rust O3</th></tr></thead>
+<tbody>
+<tr><td><code>ai_mlp</code></td><td>6.8&nbsp;MB</td><td>6.8&nbsp;MB</td><td>6.8&nbsp;MB</td><td>6.8&nbsp;MB</td><td>6.8&nbsp;MB</td><td>6.8&nbsp;MB</td><td>6.8&nbsp;MB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td></tr>
+<tr><td><code>alloc_churn_loop</code></td><td>17.4&nbsp;MB</td><td>17.4&nbsp;MB</td><td>17.4&nbsp;MB</td><td>17.4&nbsp;MB</td><td>17.4&nbsp;MB</td><td>17.4&nbsp;MB</td><td>17.4&nbsp;MB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>3.5&nbsp;MB</td><td>3.5&nbsp;MB</td><td>3.5&nbsp;MB</td><td>3.5&nbsp;MB</td><td>2.1&nbsp;MB</td><td>2.0&nbsp;MB</td><td>2.0&nbsp;MB</td><td>2.0&nbsp;MB</td></tr>
+<tr><td><code>allocstress</code></td><td>6.8&nbsp;MB</td><td>6.8&nbsp;MB</td><td>6.8&nbsp;MB</td><td>6.8&nbsp;MB</td><td>6.7&nbsp;MB</td><td>6.8&nbsp;MB</td><td>6.7&nbsp;MB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td></tr>
+<tr><td><code>fib</code></td><td>6.7&nbsp;MB</td><td>6.7&nbsp;MB</td><td>6.7&nbsp;MB</td><td>6.7&nbsp;MB</td><td>6.7&nbsp;MB</td><td>6.7&nbsp;MB</td><td>6.7&nbsp;MB</td><td>1.5&nbsp;MB</td><td>1.5&nbsp;MB</td><td>1.5&nbsp;MB</td><td>1.5&nbsp;MB</td><td>1.5&nbsp;MB</td><td>1.5&nbsp;MB</td><td>1.5&nbsp;MB</td><td>1.5&nbsp;MB</td><td>1.9&nbsp;MB</td><td>2.0&nbsp;MB</td><td>2.0&nbsp;MB</td><td>2.0&nbsp;MB</td></tr>
+<tr><td><code>fp_math</code></td><td>7.4&nbsp;MB</td><td>7.4&nbsp;MB</td><td>7.4&nbsp;MB</td><td>7.4&nbsp;MB</td><td>7.4&nbsp;MB</td><td>7.4&nbsp;MB</td><td>7.4&nbsp;MB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>4.0&nbsp;MB</td><td>4.0&nbsp;MB</td><td>3.9&nbsp;MB</td><td>3.9&nbsp;MB</td><td>2.5&nbsp;MB</td><td>2.7&nbsp;MB</td><td>2.7&nbsp;MB</td><td>2.7&nbsp;MB</td></tr>
+<tr><td><code>hash_lookup</code></td><td>8.6&nbsp;MB</td><td>8.6&nbsp;MB</td><td>8.5&nbsp;MB</td><td>7.8&nbsp;MB</td><td>7.8&nbsp;MB</td><td>8.6&nbsp;MB</td><td>8.6&nbsp;MB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>4.9&nbsp;MB</td><td>4.9&nbsp;MB</td><td>4.9&nbsp;MB</td><td>4.9&nbsp;MB</td><td>3.9&nbsp;MB</td><td>3.9&nbsp;MB</td><td>3.9&nbsp;MB</td><td>3.9&nbsp;MB</td></tr>
+<tr><td><code>matrix_mul</code></td><td>7.1&nbsp;MB</td><td>7.0&nbsp;MB</td><td>7.0&nbsp;MB</td><td>7.0&nbsp;MB</td><td>7.0&nbsp;MB</td><td>7.0&nbsp;MB</td><td>6.9&nbsp;MB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>3.7&nbsp;MB</td><td>3.7&nbsp;MB</td><td>3.7&nbsp;MB</td><td>3.7&nbsp;MB</td><td>2.1&nbsp;MB</td><td>2.3&nbsp;MB</td><td>2.3&nbsp;MB</td><td>2.3&nbsp;MB</td></tr>
+<tr><td><code>matrix_transpose</code></td><td>7.4&nbsp;MB</td><td>7.4&nbsp;MB</td><td>7.3&nbsp;MB</td><td>7.2&nbsp;MB</td><td>7.2&nbsp;MB</td><td>7.3&nbsp;MB</td><td>7.3&nbsp;MB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>3.7&nbsp;MB</td><td>3.7&nbsp;MB</td><td>3.8&nbsp;MB</td><td>3.7&nbsp;MB</td><td>2.8&nbsp;MB</td><td>2.9&nbsp;MB</td><td>2.9&nbsp;MB</td><td>2.9&nbsp;MB</td></tr>
+<tr><td><code>mem_copy</code></td><td>14.3&nbsp;MB</td><td>14.3&nbsp;MB</td><td>14.3&nbsp;MB</td><td>14.2&nbsp;MB</td><td>14.3&nbsp;MB</td><td>14.3&nbsp;MB</td><td>14.3&nbsp;MB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>10.8&nbsp;MB</td><td>10.8&nbsp;MB</td><td>10.8&nbsp;MB</td><td>10.8&nbsp;MB</td><td>17.0&nbsp;MB</td><td>17.1&nbsp;MB</td><td>17.1&nbsp;MB</td><td>17.1&nbsp;MB</td></tr>
+<tr><td><code>pi</code></td><td>6.8&nbsp;MB</td><td>6.8&nbsp;MB</td><td>6.8&nbsp;MB</td><td>6.8&nbsp;MB</td><td>6.8&nbsp;MB</td><td>6.8&nbsp;MB</td><td>6.8&nbsp;MB</td><td>1.5&nbsp;MB</td><td>1.5&nbsp;MB</td><td>1.5&nbsp;MB</td><td>1.5&nbsp;MB</td><td>1.5&nbsp;MB</td><td>1.5&nbsp;MB</td><td>1.6&nbsp;MB</td><td>1.6&nbsp;MB</td><td>2.1&nbsp;MB</td><td>2.0&nbsp;MB</td><td>2.1&nbsp;MB</td><td>2.0&nbsp;MB</td></tr>
+<tr><td><code>primes</code></td><td>7.4&nbsp;MB</td><td>7.4&nbsp;MB</td><td>7.4&nbsp;MB</td><td>7.4&nbsp;MB</td><td>7.4&nbsp;MB</td><td>7.4&nbsp;MB</td><td>7.4&nbsp;MB</td><td>2.1&nbsp;MB</td><td>2.1&nbsp;MB</td><td>2.1&nbsp;MB</td><td>2.1&nbsp;MB</td><td>3.6&nbsp;MB</td><td>3.6&nbsp;MB</td><td>3.6&nbsp;MB</td><td>3.5&nbsp;MB</td><td>2.8&nbsp;MB</td><td>2.8&nbsp;MB</td><td>2.8&nbsp;MB</td><td>2.8&nbsp;MB</td></tr>
+<tr><td><code>sort_int</code></td><td>7.0&nbsp;MB</td><td>6.9&nbsp;MB</td><td>6.9&nbsp;MB</td><td>7.0&nbsp;MB</td><td>6.9&nbsp;MB</td><td>7.0&nbsp;MB</td><td>7.0&nbsp;MB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>3.5&nbsp;MB</td><td>3.5&nbsp;MB</td><td>3.6&nbsp;MB</td><td>3.5&nbsp;MB</td><td>2.3&nbsp;MB</td><td>2.3&nbsp;MB</td><td>2.3&nbsp;MB</td><td>2.3&nbsp;MB</td></tr>
+<tr><td><code>sort_string</code></td><td>7.1&nbsp;MB</td><td>7.1&nbsp;MB</td><td>7.0&nbsp;MB</td><td>6.9&nbsp;MB</td><td>7.0&nbsp;MB</td><td>7.0&nbsp;MB</td><td>7.0&nbsp;MB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>3.8&nbsp;MB</td><td>3.8&nbsp;MB</td><td>3.8&nbsp;MB</td><td>3.8&nbsp;MB</td><td>2.4&nbsp;MB</td><td>2.4&nbsp;MB</td><td>2.4&nbsp;MB</td><td>2.4&nbsp;MB</td></tr>
+<tr><td><code>string_concat</code></td><td>6.9&nbsp;MB</td><td>7.0&nbsp;MB</td><td>7.0&nbsp;MB</td><td>7.0&nbsp;MB</td><td>7.0&nbsp;MB</td><td>6.9&nbsp;MB</td><td>7.0&nbsp;MB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>3.7&nbsp;MB</td><td>3.8&nbsp;MB</td><td>3.7&nbsp;MB</td><td>3.7&nbsp;MB</td><td>2.1&nbsp;MB</td><td>2.2&nbsp;MB</td><td>2.1&nbsp;MB</td><td>2.2&nbsp;MB</td></tr>
+<tr><td><code>string_reverse</code></td><td>7.2&nbsp;MB</td><td>7.2&nbsp;MB</td><td>7.2&nbsp;MB</td><td>7.2&nbsp;MB</td><td>7.2&nbsp;MB</td><td>7.2&nbsp;MB</td><td>7.2&nbsp;MB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>3.8&nbsp;MB</td><td>3.8&nbsp;MB</td><td>3.8&nbsp;MB</td><td>3.8&nbsp;MB</td><td>2.1&nbsp;MB</td><td>2.2&nbsp;MB</td><td>2.2&nbsp;MB</td><td>2.2&nbsp;MB</td></tr>
+<tr><td><code>string_search</code></td><td>6.9&nbsp;MB</td><td>7.0&nbsp;MB</td><td>6.9&nbsp;MB</td><td>7.0&nbsp;MB</td><td>7.0&nbsp;MB</td><td>6.9&nbsp;MB</td><td>6.9&nbsp;MB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>3.6&nbsp;MB</td><td>3.6&nbsp;MB</td><td>3.6&nbsp;MB</td><td>3.6&nbsp;MB</td><td>2.1&nbsp;MB</td><td>2.1&nbsp;MB</td><td>2.1&nbsp;MB</td><td>2.1&nbsp;MB</td></tr>
+<tr><td><code>struct_pack</code></td><td>7.2&nbsp;MB</td><td>7.0&nbsp;MB</td><td>7.0&nbsp;MB</td><td>7.0&nbsp;MB</td><td>7.0&nbsp;MB</td><td>7.0&nbsp;MB</td><td>7.0&nbsp;MB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>3.6&nbsp;MB</td><td>3.6&nbsp;MB</td><td>3.6&nbsp;MB</td><td>3.6&nbsp;MB</td><td>2.1&nbsp;MB</td><td>2.0&nbsp;MB</td><td>2.0&nbsp;MB</td><td>2.0&nbsp;MB</td></tr>
+<tr><td><code>vec_sort_float</code></td><td>6.8&nbsp;MB</td><td>6.8&nbsp;MB</td><td>6.8&nbsp;MB</td><td>6.8&nbsp;MB</td><td>6.8&nbsp;MB</td><td>6.8&nbsp;MB</td><td>6.8&nbsp;MB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>3.6&nbsp;MB</td><td>3.6&nbsp;MB</td><td>3.6&nbsp;MB</td><td>3.6&nbsp;MB</td><td>2.2&nbsp;MB</td><td>2.0&nbsp;MB</td><td>2.0&nbsp;MB</td><td>1.9&nbsp;MB</td></tr>
+<tr><td><code>vec_stress</code></td><td>7.4&nbsp;MB</td><td>7.4&nbsp;MB</td><td>7.4&nbsp;MB</td><td>7.4&nbsp;MB</td><td>7.4&nbsp;MB</td><td>7.4&nbsp;MB</td><td>7.4&nbsp;MB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>3.9&nbsp;MB</td><td>3.9&nbsp;MB</td><td>3.9&nbsp;MB</td><td>3.9&nbsp;MB</td><td>3.3&nbsp;MB</td><td>3.4&nbsp;MB</td><td>3.4&nbsp;MB</td><td>3.4&nbsp;MB</td></tr>
+</tbody></table></div>
+<p class="caption">RSS is page-granular and includes the baseline of each runtime.</p>
+
+        <h2 id="binary-size">Binary size</h2>
+        <div class="table-wrap"><table>
+<thead><tr><th>Task</th><th>Leash O0</th><th>Leash O1</th><th>Leash O2</th><th>Leash O3</th><th>Leash O4</th><th>Leash Os</th><th>Leash Oz</th><th>C O0</th><th>C O1</th><th>C O2</th><th>C O3</th><th>C++ O0</th><th>C++ O1</th><th>C++ O2</th><th>C++ O3</th><th>Rust O0</th><th>Rust O1</th><th>Rust O2</th><th>Rust O3</th></tr></thead>
+<tbody>
+<tr><td><code>ai_mlp</code></td><td>34.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>22.3&nbsp;KB</td><td>22.3&nbsp;KB</td><td>30.4&nbsp;KB</td><td>26.4&nbsp;KB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td></tr>
+<tr><td><code>alloc_churn_loop</code></td><td>46.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>25.4&nbsp;KB</td><td>16.6&nbsp;KB</td><td>16.4&nbsp;KB</td><td>16.4&nbsp;KB</td><td>4.31&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td></tr>
+<tr><td><code>allocstress</code></td><td>54.4&nbsp;KB</td><td>38.4&nbsp;KB</td><td>38.4&nbsp;KB</td><td>42.4&nbsp;KB</td><td>42.4&nbsp;KB</td><td>38.4&nbsp;KB</td><td>38.4&nbsp;KB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td></tr>
+<tr><td><code>fib</code></td><td>34.4&nbsp;KB</td><td>26.4&nbsp;KB</td><td>26.4&nbsp;KB</td><td>22.3&nbsp;KB</td><td>26.3&nbsp;KB</td><td>26.4&nbsp;KB</td><td>26.4&nbsp;KB</td><td>15.6&nbsp;KB</td><td>15.7&nbsp;KB</td><td>15.7&nbsp;KB</td><td>15.7&nbsp;KB</td><td>15.7&nbsp;KB</td><td>15.7&nbsp;KB</td><td>15.7&nbsp;KB</td><td>15.7&nbsp;KB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td></tr>
+<tr><td><code>fp_math</code></td><td>46.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>18.7&nbsp;KB</td><td>15.9&nbsp;KB</td><td>16.0&nbsp;KB</td><td>16.1&nbsp;KB</td><td>4.34&nbsp;MB</td><td>4.32&nbsp;MB</td><td>4.32&nbsp;MB</td><td>4.32&nbsp;MB</td></tr>
+<tr><td><code>hash_lookup</code></td><td>42.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>38.4&nbsp;KB</td><td>38.4&nbsp;KB</td><td>38.4&nbsp;KB</td><td>38.4&nbsp;KB</td><td>38.4&nbsp;KB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>53.7&nbsp;KB</td><td>22.6&nbsp;KB</td><td>22.0&nbsp;KB</td><td>22.0&nbsp;KB</td><td>4.38&nbsp;MB</td><td>4.33&nbsp;MB</td><td>4.32&nbsp;MB</td><td>4.32&nbsp;MB</td></tr>
+<tr><td><code>matrix_mul</code></td><td>46.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>18.7&nbsp;KB</td><td>16.2&nbsp;KB</td><td>16.3&nbsp;KB</td><td>16.3&nbsp;KB</td><td>4.31&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td></tr>
+<tr><td><code>matrix_transpose</code></td><td>46.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>18.7&nbsp;KB</td><td>16.1&nbsp;KB</td><td>16.1&nbsp;KB</td><td>16.1&nbsp;KB</td><td>4.31&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td></tr>
+<tr><td><code>mem_copy</code></td><td>46.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>37.4&nbsp;KB</td><td>16.4&nbsp;KB</td><td>16.2&nbsp;KB</td><td>16.2&nbsp;KB</td><td>4.32&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td></tr>
+<tr><td><code>pi</code></td><td>34.4&nbsp;KB</td><td>26.4&nbsp;KB</td><td>26.4&nbsp;KB</td><td>22.3&nbsp;KB</td><td>22.3&nbsp;KB</td><td>26.4&nbsp;KB</td><td>26.4&nbsp;KB</td><td>15.6&nbsp;KB</td><td>15.6&nbsp;KB</td><td>15.6&nbsp;KB</td><td>15.6&nbsp;KB</td><td>15.6&nbsp;KB</td><td>15.6&nbsp;KB</td><td>15.6&nbsp;KB</td><td>15.6&nbsp;KB</td><td>4.33&nbsp;MB</td><td>4.32&nbsp;MB</td><td>4.32&nbsp;MB</td><td>4.32&nbsp;MB</td></tr>
+<tr><td><code>primes</code></td><td>46.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>15.8&nbsp;KB</td><td>15.8&nbsp;KB</td><td>15.8&nbsp;KB</td><td>15.8&nbsp;KB</td><td>18.9&nbsp;KB</td><td>15.8&nbsp;KB</td><td>15.8&nbsp;KB</td><td>15.8&nbsp;KB</td><td>4.31&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td></tr>
+<tr><td><code>sort_int</code></td><td>46.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>23.6&nbsp;KB</td><td>16.3&nbsp;KB</td><td>16.3&nbsp;KB</td><td>16.3&nbsp;KB</td><td>4.31&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td></tr>
+<tr><td><code>sort_string</code></td><td>46.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>43.1&nbsp;KB</td><td>26.9&nbsp;KB</td><td>26.2&nbsp;KB</td><td>26.0&nbsp;KB</td><td>4.35&nbsp;MB</td><td>4.31&nbsp;MB</td><td>4.31&nbsp;MB</td><td>4.31&nbsp;MB</td></tr>
+<tr><td><code>string_concat</code></td><td>38.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>26.4&nbsp;KB</td><td>26.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>17.7&nbsp;KB</td><td>16.3&nbsp;KB</td><td>16.4&nbsp;KB</td><td>16.4&nbsp;KB</td><td>4.31&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td></tr>
+<tr><td><code>string_reverse</code></td><td>38.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>26.4&nbsp;KB</td><td>26.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>16.6&nbsp;KB</td><td>16.1&nbsp;KB</td><td>16.1&nbsp;KB</td><td>16.1&nbsp;KB</td><td>4.34&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td></tr>
+<tr><td><code>string_search</code></td><td>38.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>26.4&nbsp;KB</td><td>26.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>19.1&nbsp;KB</td><td>16.3&nbsp;KB</td><td>16.3&nbsp;KB</td><td>16.3&nbsp;KB</td><td>4.33&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td></tr>
+<tr><td><code>struct_pack</code></td><td>74.4&nbsp;KB</td><td>66.4&nbsp;KB</td><td>62.4&nbsp;KB</td><td>62.4&nbsp;KB</td><td>62.4&nbsp;KB</td><td>62.4&nbsp;KB</td><td>62.4&nbsp;KB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>23.8&nbsp;KB</td><td>16.3&nbsp;KB</td><td>16.3&nbsp;KB</td><td>16.3&nbsp;KB</td><td>4.31&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td></tr>
+<tr><td><code>vec_sort_float</code></td><td>46.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>23.5&nbsp;KB</td><td>16.3&nbsp;KB</td><td>16.3&nbsp;KB</td><td>16.4&nbsp;KB</td><td>4.31&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td></tr>
+<tr><td><code>vec_stress</code></td><td>46.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>30.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td>34.4&nbsp;KB</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>23.6&nbsp;KB</td><td>16.2&nbsp;KB</td><td>16.3&nbsp;KB</td><td>16.2&nbsp;KB</td><td>4.31&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td><td>4.30&nbsp;MB</td></tr>
+</tbody></table></div>
+<p class="caption">Leash links its runtime into a small native executable; Rust binaries are unstripped by this harness.</p>
+
+        <h2 id="opt-levels">Optimization-level analysis</h2>
+        <p>The O-scale is monotonic by construction, but runtime is not. Leash O3/O4 add thin LTO and
+        recursive-call cloning, which is decisive for call-heavy code: <code>fib</code> drops from about
+        250&nbsp;ms at O1/O2 to about 6&nbsp;ms at O3/O4. O2/O3/O4 cost more to compile because the
+        compiler retains the IR and performs the unroll. The table below summarises each level relative
+        to the same language’s fastest level on each task.</p>
+        <div class="table-wrap"><table>
+<thead><tr><th>Language</th><th>Level</th><th>Geomean vs best</th><th>Tasks where fastest</th></tr></thead>
+<tbody>
+<tr><td>Leash</td><td>O0</td><td>2.28×</td><td>0</td></tr>
+<tr><td>Leash</td><td>O1</td><td>1.50×</td><td>2</td></tr>
+<tr><td>Leash</td><td>O2</td><td>1.50×</td><td>4</td></tr>
+<tr><td>Leash</td><td>O3</td><td>1.24×</td><td>3</td></tr>
+<tr><td>Leash</td><td>O4</td><td>1.18×</td><td>5</td></tr>
+<tr><td>Leash</td><td>Os</td><td>1.58×</td><td>4</td></tr>
+<tr><td>Leash</td><td>Oz</td><td>1.63×</td><td>1</td></tr>
+<tr><td>C</td><td>O0</td><td>2.24×</td><td>0</td></tr>
+<tr><td>C</td><td>O1</td><td>1.51×</td><td>0</td></tr>
+<tr><td>C</td><td>O2</td><td class="good">1.00×</td><td>3</td></tr>
+<tr><td>C</td><td>O3</td><td>1.24×</td><td>0</td></tr>
+<tr><td>C++</td><td>O0</td><td>2.03×</td><td>0</td></tr>
+<tr><td>C++</td><td>O1</td><td>1.21×</td><td>5</td></tr>
+<tr><td>C++</td><td>O2</td><td>1.09×</td><td>7</td></tr>
+<tr><td>C++</td><td>O3</td><td>1.21×</td><td>5</td></tr>
+<tr><td>Rust</td><td>O0</td><td>2.87×</td><td>0</td></tr>
+<tr><td>Rust</td><td>O1</td><td>1.33×</td><td>3</td></tr>
+<tr><td>Rust</td><td>O2</td><td>1.17×</td><td>7</td></tr>
+<tr><td>Rust</td><td>O3</td><td>1.15×</td><td>7</td></tr>
+</tbody></table></div>
+<p class="caption">Geomean of each task’s median divided by that task’s fastest level for the same language; 1.00× is best. Tasks without a source file for that language are excluded.</p>
+
+        <h2 id="cross-language">Cross-language summary</h2>
+        <div class="table-wrap"><table>
+<thead><tr><th>Task</th><th>Fastest language / level</th><th>Its median</th><th>Leash O4 median</th><th>Leash / fastest</th></tr></thead>
+<tbody>
+<tr><td><code>ai_mlp</code></td><td>Leash O2</td><td>5.35&nbsp;ms</td><td>5.35&nbsp;ms</td><td class="good">1.00×</td></tr>
+<tr><td><code>alloc_churn_loop</code></td><td>C++ O2</td><td>12.64&nbsp;ms</td><td>46.06&nbsp;ms</td><td>3.64×</td></tr>
+<tr><td><code>allocstress</code></td><td>Leash O4</td><td>33.42&nbsp;ms</td><td>33.42&nbsp;ms</td><td class="good">1.00×</td></tr>
+<tr><td><code>fib</code></td><td>Leash O3</td><td>6.64&nbsp;ms</td><td>7.57&nbsp;ms</td><td>1.14×</td></tr>
+<tr><td><code>fp_math</code></td><td>Rust O3</td><td>3.10&nbsp;ms</td><td>11.90&nbsp;ms</td><td>3.84×</td></tr>
+<tr><td><code>hash_lookup</code></td><td>C++ O2</td><td>9.04&nbsp;ms</td><td>12.37&nbsp;ms</td><td>1.37×</td></tr>
+<tr><td><code>matrix_mul</code></td><td>Rust O3</td><td>3.91&nbsp;ms</td><td>64.15&nbsp;ms</td><td>16.41×</td></tr>
+<tr><td><code>matrix_transpose</code></td><td>Rust O2</td><td>3.88&nbsp;ms</td><td>17.25&nbsp;ms</td><td>4.44×</td></tr>
+<tr><td><code>mem_copy</code></td><td>Rust O1</td><td>27.07&nbsp;ms</td><td>58.17&nbsp;ms</td><td>2.15×</td></tr>
+<tr><td><code>pi</code></td><td>Rust O3</td><td>18.51&nbsp;ms</td><td>21.51&nbsp;ms</td><td>1.16×</td></tr>
+<tr><td><code>primes</code></td><td>C O2</td><td>4.77&nbsp;ms</td><td>51.39&nbsp;ms</td><td>10.77×</td></tr>
+<tr><td><code>sort_int</code></td><td>Rust O1</td><td>6.38&nbsp;ms</td><td>44.10&nbsp;ms</td><td>6.91×</td></tr>
+<tr><td><code>sort_string</code></td><td>Rust O2</td><td>3.86&nbsp;ms</td><td>30.34&nbsp;ms</td><td>7.86×</td></tr>
+<tr><td><code>string_concat</code></td><td>C++ O3</td><td>3.77&nbsp;ms</td><td>9.87&nbsp;ms</td><td>2.62×</td></tr>
+<tr><td><code>string_reverse</code></td><td>Rust O2</td><td>3.41&nbsp;ms</td><td>10.76&nbsp;ms</td><td>3.16×</td></tr>
+<tr><td><code>string_search</code></td><td>Rust O3</td><td>3.25&nbsp;ms</td><td>10.44&nbsp;ms</td><td>3.21×</td></tr>
+<tr><td><code>struct_pack</code></td><td>C++ O1</td><td>3.54&nbsp;ms</td><td>10.87&nbsp;ms</td><td>3.07×</td></tr>
+<tr><td><code>vec_sort_float</code></td><td>Rust O2</td><td>4.38&nbsp;ms</td><td>20.37&nbsp;ms</td><td>4.65×</td></tr>
+<tr><td><code>vec_stress</code></td><td>C++ O3</td><td>4.59&nbsp;ms</td><td>16.02&nbsp;ms</td><td>3.49×</td></tr>
+</tbody></table></div>
+<p class="caption">“Fastest” is the lowest median across every language/level with a source file for that task; it is not a claim of language superiority, since the workload implementations and allocators differ.</p>
+
+        <h2 id="fairness">Fairness notes</h2>
+        <p>Each task has hand-written sources per language. They are matched in algorithm and workload,
+        not in library implementation; the differences below are the ones that matter when reading the
+        table. A full per-task table lives in <a href="../benchmarking/README.md#fairness-notes-per-task">benchmarking/README.md</a>.</p>
+        <ul>
+          <li><strong>Pre-sizing:</strong> <code>vec_stress</code>, <code>mem_copy</code>, <code>sort_int</code>,
+          <code>fp_math</code>, <code>matrix_mul</code> and <code>matrix_transpose</code> reserve capacity
+          in all languages that have source.</li>
+          <li><strong>Element width:</strong> Leash <code>vec&lt;int&gt;</code> is 32-bit; Rust
+          <code>Vec&lt;i64&gt;</code> in several tasks is 64-bit, roughly doubling payload bytes.</li>
+          <li><strong>Boolean sieve:</strong> <code>primes</code> uses 1&nbsp;byte per flag in Leash and Rust
+          but C++ <code>vector&lt;bool&gt;</code> packs bits.</li>
+          <li><strong>String sorts:</strong> <code>sort_string</code> uses introsort (C++) and pdqsort (Rust)
+          versus a hand-written quicksort in Leash; all sort heap strings.</li>
+          <li><strong>Allocator:</strong> Leash arena uses bump blocks with 16-byte cell headers and
+          size-class rounding; C++/Rust use <code>malloc</code>-backed containers. This is the intended
+          comparison, not a hidden handicap.</li>
+        </ul>
+
+        <h2 id="compiler-performance">Compiler performance in 2.4.6</h2>
+        <p>These benchmarks measure <em>generated programs</em>. Compiler throughput is measured separately
+        by self-compiling <code>compiler/main.lsh</code>: cold IR generation fell from
+        10.4–10.8&nbsp;s / 212&nbsp;MB RSS to 2.4–3.2&nbsp;s / 138&nbsp;MB RSS, with warm builds near
+        0.7&nbsp;s. The GC string header now stores length and capacity directly, removing page-directory
+        probes from <code>bsize</code>, <code>share</code> and append. See the
+        <a href="../CHANGELOG.md">changelog</a> and <a href="self-hosted.html">self-hosting page</a>.</p>
+
+        <div class="quick-links">
+          <a class="quick-link" href="compiler.html"><strong>Compiler &amp; CLI</strong><span>Optimization levels, targets, memory modes &rarr;</span></a>
+          <a class="quick-link" href="advanced.html"><strong>Advanced Topics</strong><span>Arena internals and lifetime rules &rarr;</span></a>
+          <a class="quick-link" href="../benchmarking/README.md"><strong>Benchmark sources</strong><span>Tasks, JSON instructions and fairness notes &rarr;</span></a>
+        </div>
+    </article>
+  </main>
+</div>
+</body>
+</html>

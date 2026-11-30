@@ -21,7 +21,7 @@
     <a href="compiler.html" class="">Spec</a>
     <a href="stdlib.html" class="">Library</a>
     <a href="package-manager.html" class="">Packages</a>
-    <a href="../benchmarking/README.md" class="">Benchmarks</a>
+    <a href="benchmarks.html" class="">Benchmarks</a>
     <a href="https://github.com/foksiny/leash">GitHub</a>
   </nav>
   <button class="menu-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false">&#9776;</button>
@@ -56,7 +56,7 @@
     <article>
         <h1>Installation &amp; Setup</h1>
 
-        <p>Leash is a self-hosted, LLVM-based compiler. The only prerequisite is a working C compiler (<code>clang</code> or <code>gcc</code>) used for linking; the compiler itself ships as a native binary and needs no Python, LLVM development libraries, or pip. Version 2.0.0 compiles with the scoped arena as the default native memory layout, while <code>--gc</code> opts into the mark-and-sweep collector.</p>
+        <p>Leash is a self-hosted, LLVM-based compiler. The only prerequisite is a working <strong>clang</strong> for linking (it emits LLVM IR, which GCC cannot consume); the compiler itself ships as a native binary and needs no Python, LLVM development libraries, or pip. Version 2.0.0 compiles with the scoped arena as the default native memory layout, while <code>--gc</code> opts into the mark-and-sweep collector.</p>
         <p>Leash was made with the help of AI, but its design and ideas come from a human. The AI&rsquo;s role was to implement the language and toolchain and to write the documentation. The human and the AI stress-tested Leash &mdash; checking where it fails and where it wins, then fixing quirks as they were found &mdash; so bugs are addressed right away and features are kept stable and reliable.</p>
 
         <h2 id="prerequisites">Prerequisites</h2>
@@ -65,7 +65,7 @@
           <table>
             <thead><tr><th>Dependency</th><th>Required for</th><th>Version</th></tr></thead>
             <tbody>
-              <tr><td><strong>C compiler</strong> (<code>gcc</code> / <code>clang</code>)</td><td>Linking compiled programs and bootstrapping the compiler</td><td>Any recent version</td></tr>
+              <tr><td><strong>C compiler</strong> (<code>clang</code>)</td><td>Linking compiled programs and bootstrapping the compiler</td><td>clang (not GCC); <code>musl-clang</code>/<code>musl-gcc</code> optional for <code>--static</code></td></tr>
               <tr><td><strong>Git</strong></td><td><code>leash pkg publish</code>, <code>leash pkg install</code>, <code>leash update</code></td><td>Any recent version</td></tr>
             </tbody>
           </table>
@@ -77,7 +77,7 @@
             <thead><tr><th>Platform</th><th>Install command</th><th>Notes</th></tr></thead>
             <tbody>
               <tr><td>Linux (Debian/Ubuntu)</td><td><code>sudo apt install build-essential clang git</code></td><td>Native x64 and ARM64 supported</td></tr>
-              <tr><td>Linux (Fedora/RHEL)</td><td><code>sudo dnf install gcc clang git</code></td><td>&mdash;</td></tr>
+              <tr><td>Linux (Fedora/RHEL)</td><td><code>sudo dnf install clang git</code></td><td>&mdash;</td></tr>
               <tr><td>Linux (Arch)</td><td><code>sudo pacman -S base-devel clang git</code></td><td>&mdash;</td></tr>
               <tr><td>Windows</td><td><code>winget install mingw</code> (or <code>LLVM.LLVM</code>) and <code>winget install Git.Git</code></td><td>MinGW-w64 recommended</td></tr>
               <tr><td>macOS</td><td><code>xcode-select --install</code>, then <code>brew install git</code> if needed</td><td>Xcode command-line tools provide clang</td></tr>
@@ -88,7 +88,7 @@
         <h3>Linux (Debian/Ubuntu)</h3>
         <pre><code>sudo apt install build-essential clang git</code></pre>
         <h3>Linux (Fedora/RHEL)</h3>
-        <pre><code>sudo dnf install gcc clang git</code></pre>
+        <pre><code>sudo dnf install clang git</code></pre>
         <h3>Linux (Arch)</h3>
         <pre><code>sudo pacman -S base-devel clang git</code></pre>
         <h3>Windows</h3>
@@ -114,8 +114,8 @@ brew install git</code></pre>
             <tbody>
               <tr><td><strong>GitHub CLI (<code>gh</code>)</strong></td><td><code>leash pkg publish</code></td><td>Required to create repos and PRs</td></tr>
               <tr><td><strong>Wine</strong></td><td><code>leash run --target win64</code> on Linux</td><td>Run Windows binaries on Linux</td></tr>
-              <tr><td><strong>MinGW (<code>gcc-mingw-w64</code>)</strong></td><td><code>leash compile/run --target win64</code> on Linux</td><td>Cross-compile for Windows</td></tr>
-              <tr><td><strong>gcc-aarch64-linux-gnu</strong> (+ <code>qemu-user</code>)</td><td><code>leash compile/run --target linux-arm</code></td><td>Cross-compile to Linux ARM64; qemu runs the produced binary on x86 hosts</td></tr>
+              <tr><td><strong>MinGW-w64</strong> (<code>x86_64-w64-mingw32</code> sysroot for clang)</td><td><code>leash compile/run --target win64</code> on Linux</td><td>Cross-compile for Windows</td></tr>
+              <tr><td><strong>AArch64 sysroot</strong> (<code>aarch64-linux-gnu</code>; + <code>qemu-user</code>)</td><td><code>leash compile/run --target linux-arm</code></td><td>Cross-compile to Linux ARM64; qemu runs the produced binary on x86 hosts</td></tr>
               <tr><td><strong>Java runtime (JRE 5+; JRE 8+ for <code>async</code>/<code>spawn</code>)</strong></td><td><code>leash compile/run --target jvm</code></td><td>Emit JVM bytecode &mdash; no C toolchain needed; runs anywhere Java runs</td></tr>
             </tbody>
           </table>

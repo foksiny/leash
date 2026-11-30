@@ -236,6 +236,11 @@ tbody tr:nth-child(even) { background: #fcfcfd; }
 .chip.accent { background: #e8f0fe; color: var(--link); }
 [data-theme="dark"] .chip.accent { background: #24314a; }
 .table-wrap { width: 100%; overflow-x: auto; }
+td.muted, td.bad, td.good { white-space: nowrap; }
+td.muted { color: var(--muted); }
+td.bad { color: #b42318; font-weight: 600; }
+td.good { color: #177245; font-weight: 600; }
+p.caption { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
 pre.output { color: var(--muted); }
 pre.output .cm { color: #b42318; }
 .feature-grid, .stat-grid, .quick-links { display: block; margin: 16px 0; }

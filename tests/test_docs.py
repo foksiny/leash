@@ -199,5 +199,24 @@ class TestDocs(unittest.TestCase):
         self.assertEqual(m.group(1), LEASHED_VERSION)
 
 
+    def test_no_unimplemented_flags_advertised(self):
+        """Docs must not show CLI flags or cache env vars the compiler lacks."""
+        bogus_cmd = re.compile(
+            r"leash\s+(?:compile|run|check|dump|build)\b[^\n]*"
+            r"--(?:lto|pgo-generate|pgo-use|mem-cap)\b")
+        bogus_env = re.compile(r"LEASH_NO_OBJ_CACHE=1\s+leash")
+        problems = []
+        for name in sorted(os.listdir(DOCS)):
+            if not name.endswith(".html"):
+                continue
+            text = open(os.path.join(DOCS, name), encoding="utf-8").read()
+            if "~/.leash/objcache" in text:
+                problems.append(f"{name}: stale objcache path")
+            for pattern in (bogus_cmd, bogus_env):
+                for m in pattern.finditer(text):
+                    problems.append(f"{name}: unimplemented flag in example: {m.group(0)[:60]}")
+        self.assertEqual(problems, [], "\n".join(problems))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

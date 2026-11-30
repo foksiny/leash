@@ -819,6 +819,11 @@ compiler's object cache can no longer be poisoned by an interrupted build.
 
 ## [1.7.0] - 2026-11-08
 
+> Historical release notes. The O4 = `-O1 + LTO` description below applies
+> to 1.7.0 only; current releases use a monotonic `-O2`-based scale with
+> automatic thin LTO at O3/O4 (see `docs/compiler.html` and
+> `docs/benchmarks.html`).
+
 ### Added
 - **`.bsize` as the canonical UTF-8 byte-length member.** `.__bytesize` is
   kept as a **silent** deprecated alias; `s.bsize` (property) and
