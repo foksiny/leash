@@ -1,0 +1,13 @@
+def status : type "ok", "error", nil;
+
+fnc main {
+    stt: status = "ok";
+
+    switch stt {
+        case "ok" {
+            show("Ok!");
+        } case "error", nil {
+            show("Error!");
+        }
+    }
+}

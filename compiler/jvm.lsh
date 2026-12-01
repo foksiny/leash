@@ -2295,6 +2295,9 @@ pub def JvmGen : class {
         }
         fd: string = this.jdesc(from_t);
         td: string = this.jdesc(to_t);
+        // JVM booleans are int-shaped for numeric coercions: Z -> I/J/D
+        // follows the same I2L/I2D path as int (needed by switch dispatch).
+        if fd == "Z" { fd = "I"; }
         if fd.bsize == 0 || td.bsize == 0 { return; }
         if fd == td { return; }
         if fd == "I" && td == "I" {
@@ -7728,33 +7731,45 @@ pub def JvmGen : class {
         ci: int = 0;
         while ci < s.switch_cases.size {
             cst: Stmt = s.switch_cases.get(ci);
-            if cst.value != null {
-                next_lbl: string = this.new_label("sw_next");
+            cvals: vec<Expr>;
+            if cst.case_values.size > 0 { cvals = cst.case_values; }
+            also cst.value != null { cvals.pushb(cst.value); }
+            if cvals.size > 0 {
                 body_lbl: string = this.new_label("sw_body");
-                ct: string = this.expr_type(cst.value);
-                this.gen_expr(cst.value);
-                this.jvm_coerce(ct, sw_t);
-                // Spill case first, then push [sw, case] for the compare.
-                c_slot: int = this.cur_method.alloc_local(2);
-                this.cur_method.store_local(sw_d, c_slot);
-                this.cur_method.load_local(sw_d, sw_slot);
-                this.cur_method.load_local(sw_d, c_slot);
-                if sw_d == "Ljava/lang/String;" {
-                    this.emit_invoke(JOp.INVOKESTATIC, "java/util/Objects", "equals", "(Ljava/lang/Object;Ljava/lang/Object;)Z");
-                    this.cur_method.branch(JOp.IFEQ, next_lbl, 1);
-                } also sw_d == "J" {
-                    this.cur_method.op(JOp.LCMP, -3);
-                    this.cur_method.branch(JOp.IFNE, next_lbl, 1);
-                } also sw_d == "D" {
-                    this.cur_method.op(JOp.DCMPL, -3);
-                    this.cur_method.branch(JOp.IFNE, next_lbl, 1);
-                } else {
-                    this.cur_method.branch(JOp.IF_ICMPNE, next_lbl, 2);
+                done_lbl: string = this.new_label("sw_done");
+                vi: int = 0;
+                while vi < cvals.size {
+                    next_lbl: string = this.new_label("sw_next");
+                    cv: Expr = cvals.get(vi);
+                    ct: string = this.expr_type(cv);
+                    this.gen_expr(cv);
+                    this.jvm_coerce(ct, sw_t);
+                    // Spill case first, then push [sw, case] for the compare.
+                    c_slot: int = this.cur_method.alloc_local(2);
+                    this.cur_method.store_local(sw_d, c_slot);
+                    this.cur_method.load_local(sw_d, sw_slot);
+                    this.cur_method.load_local(sw_d, c_slot);
+                    if sw_d == "Ljava/lang/String;" {
+                        this.emit_invoke(JOp.INVOKESTATIC, "java/util/Objects", "equals", "(Ljava/lang/Object;Ljava/lang/Object;)Z");
+                        this.cur_method.branch(JOp.IFNE, body_lbl, 1);
+                    } also sw_d == "J" {
+                        this.cur_method.op(JOp.LCMP, -3);
+                        this.cur_method.branch(JOp.IFEQ, body_lbl, 1);
+                    } also sw_d == "D" {
+                        this.cur_method.op(JOp.DCMPL, -3);
+                        this.cur_method.branch(JOp.IFEQ, body_lbl, 1);
+                    } else {
+                        this.cur_method.branch(JOp.IF_ICMPEQ, body_lbl, 2);
+                    }
+                    this.cur_method.mark(next_lbl);
+                    vi = vi + 1;
                 }
+                // No value matched: skip the shared body.
+                this.cur_method.branch(JOp.GOTO, done_lbl, 0);
                 this.cur_method.mark(body_lbl);
                 this.gen_block(cst.body);
                 this.cur_method.branch(JOp.GOTO, end_lbl, 0);
-                this.cur_method.mark(next_lbl);
+                this.cur_method.mark(done_lbl);
             }
             ci = ci + 1;
         }

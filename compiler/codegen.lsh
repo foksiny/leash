@@ -10455,6 +10455,108 @@ pub def CodeGen : class {
         this.emit("  call void @leash_sh_showb_append(i8* " + bis + ")");
     }
 
+    // Coerce a switch case value to the switch type. Literals need explicit
+    // handling because a raw i32/i1/i8 constant cannot be compared with a
+    // wider integer or a double in LLVM IR.
+    pub fnc switch_numeric_coerce(e Expr, val string, sw_t string, sw_lty string) : string {
+        if e.kind == ExprKind.INT && this.is_int_lty(sw_lty) {
+            // A checked integer literal is already valid at the switch
+            // width. Do NOT sext the i32 spelling: 4294967295 would become
+            // -1 instead of a positive i64 value.
+            return val;
+        }
+        if e.kind == ExprKind.INT && this.is_float_lty(sw_lty) {
+            r: string = this.new_reg();
+            this.emit("  " + r + " = sitofp i64 " + val + " to " + sw_lty);
+            return r;
+        }
+        if e.kind == ExprKind.BOOL || e.kind == ExprKind.CHAR {
+            vt: string = this.get_expr_type(e);
+            vlty: string = this.llvm_type(vt);
+            if this.is_float_lty(sw_lty) {
+                r: string = this.new_reg();
+                this.emit("  " + r + " = uitofp " + vlty + " " + val + " to " + sw_lty);
+                return r;
+            }
+            if this.is_int_lty(sw_lty) {
+                if vlty == sw_lty { return val; }
+                r2: string = this.new_reg();
+                if this.lty_width(vlty) > this.lty_width(sw_lty) {
+                    this.emit("  " + r2 + " = trunc " + vlty + " " + val + " to " + sw_lty);
+                } else {
+                    this.emit("  " + r2 + " = zext " + vlty + " " + val + " to " + sw_lty);
+                }
+                return r2;
+            }
+        }
+        return this.coerce_store_val(e, val, sw_lty, sw_t);
+    }
+
+    // Emit one equality test for switch dispatch. String comparison is
+    // null-safe on BOTH operands: a nil switch value or a nil case value
+    // must never reach strcmp (nil matches only nil).
+    pub fnc gen_switch_cmp(sw_val string, cv Expr, sw_t string, sw_lty string) : string {
+        if sw_t == "string" {
+            if cv.kind == ExprKind.NIL {
+                nr: string = this.new_reg();
+                this.emit("  " + nr + " = icmp eq i8* " + sw_val + ", null");
+                return nr;
+            }
+            cval: string = this.gen_expr(cv);
+            cval = this.coerce_store_val(cv, cval, sw_lty, sw_t);
+            sn: string = this.new_reg();
+            cn: string = this.new_reg();
+            this.emit("  " + sn + " = icmp eq i8* " + sw_val + ", null");
+            this.emit("  " + cn + " = icmp eq i8* " + cval + ", null");
+            empty: string = this.const_str_of("");
+            sa: string = this.new_reg();
+            sb: string = this.new_reg();
+            this.emit("  " + sa + " = select i1 " + sn + ", i8* " + empty + ", i8* " + sw_val);
+            this.emit("  " + sb + " = select i1 " + cn + ", i8* " + empty + ", i8* " + cval);
+            // Length + memcmp, not strcmp: Leash strings may contain NUL,
+            // and C string comparison would then report false equality.
+            la: string = this.new_reg();
+            lb: string = this.new_reg();
+            this.emit("  " + la + " = call i64 @leash_str_bsize(i8* " + sw_val + ")");
+            this.emit("  " + lb + " = call i64 @leash_str_bsize(i8* " + cval + ")");
+            leq: string = this.new_reg();
+            this.emit("  " + leq + " = icmp eq i64 " + la + ", " + lb);
+            mc: string = this.new_reg();
+            this.emit("  " + mc + " = call i64 @memcmp(i8* " + sa + ", i8* " + sb + ", i64 " + la + ")");
+            eqz: string = this.new_reg();
+            this.emit("  " + eqz + " = icmp eq i64 " + mc + ", 0");
+            bothlen: string = this.new_reg();
+            this.emit("  " + bothlen + " = and i1 " + leq + ", " + eqz);
+            nn1: string = this.new_reg();
+            nn2: string = this.new_reg();
+            this.emit("  " + nn1 + " = xor i1 " + sn + ", true");
+            this.emit("  " + nn2 + " = xor i1 " + cn + ", true");
+            bothnn: string = this.new_reg();
+            this.emit("  " + bothnn + " = and i1 " + nn1 + ", " + nn2);
+            eq: string = this.new_reg();
+            this.emit("  " + eq + " = and i1 " + bothnn + ", " + bothlen);
+            bothn: string = this.new_reg();
+            this.emit("  " + bothn + " = and i1 " + sn + ", " + cn);
+            out: string = this.new_reg();
+            this.emit("  " + out + " = or i1 " + bothn + ", " + eq);
+            return out;
+        }
+        cval2: string = "";
+        if cv.kind == ExprKind.UNARY && cv.op == "-" && cv.left != null && cv.left.kind == ExprKind.INT {
+            cval2 = tostring(-cv.left.ival);
+        } else {
+            cval2 = this.gen_expr(cv);
+        }
+        cval2 = this.switch_numeric_coerce(cv, cval2, sw_t, sw_lty);
+        r: string = this.new_reg();
+        if this.is_float_lty(sw_lty) {
+            this.emit("  " + r + " = fcmp oeq " + sw_lty + " " + sw_val + ", " + cval2);
+        } else {
+            this.emit("  " + r + " = icmp eq " + sw_lty + " " + sw_val + ", " + cval2);
+        }
+        return r;
+    }
+
     pub fnc gen_statement(s Stmt) : void {
         if s == null || this.current_block_terminated { return; }
         this.ar_promote_escape_values(s);
@@ -11436,24 +11538,29 @@ pub def CodeGen : class {
         if s.kind == StmtKind.SWITCH {
             sw_val: string = this.gen_expr(s.value);
             sw_t: string = this.strip_ref(this.get_expr_type(s.value));
+            sw_lty: string = this.llvm_type(sw_t);
             sw_end: string = this.new_label("b_sw_end");
             sw_ci: int = 0;
             while sw_ci < s.switch_cases.size {
                 sw_cst: Stmt = s.switch_cases.get(sw_ci);
-                if sw_cst.value != null {
-                    sw_cval: string = this.gen_expr(sw_cst.value);
+                sw_vals: vec<Expr>;
+                if sw_cst.case_values.size > 0 { sw_vals = sw_cst.case_values; }
+                also sw_cst.value != null { sw_vals.pushb(sw_cst.value); }
+                if sw_vals.size > 0 {
                     sw_body_lbl: string = this.new_label("b_case");
-                    sw_next_lbl: string = this.new_label("b_case_next");
-                    sw_cmp: string = this.new_reg();
-                    if sw_t == "string" {
-                        sw_cmp32: string = this.new_reg();
-                        this.emit("  " + sw_cmp32 + " = call i32 @strcmp(i8* " + sw_val + ", i8* " + sw_cval + ")");
-                        this.emit("  " + sw_cmp + " = icmp eq i32 " + sw_cmp32 + ", 0");
-                    } else {
-                        sw_lty: string = this.llvm_type(sw_t);
-                        this.emit("  " + sw_cmp + " = icmp eq " + sw_lty + " " + sw_val + ", " + sw_cval);
+                    sw_vi: int = 0;
+                    while sw_vi < sw_vals.size {
+                        sw_next_lbl: string = this.new_label("b_case_next");
+                        sw_cmp: string = this.gen_switch_cmp(sw_val, sw_vals.get(sw_vi), sw_t, sw_lty);
+                        this.emit("  br i1 " + sw_cmp + ", label %" + sw_body_lbl + ", label %" + sw_next_lbl);
+                        this.emit(sw_next_lbl + ":");
+                        this.current_block_terminated = false;
+                        sw_vi = sw_vi + 1;
                     }
-                    this.emit("  br i1 " + sw_cmp + ", label %" + sw_body_lbl + ", label %" + sw_next_lbl);
+                    // No value matched: skip the shared body. Without this
+                    // explicit edge the last next-label falls into it.
+                    sw_case_done: string = this.new_label("b_case_done");
+                    this.emit("  br label %" + sw_case_done);
                     this.emit(sw_body_lbl + ":");
                     this.current_block_terminated = false;
                     foreach _, sw_bst in<vector> sw_cst.body { this.gen_statement(sw_bst); }
@@ -11461,7 +11568,7 @@ pub def CodeGen : class {
                         this.emit("  br label %" + sw_end);
                         this.current_block_terminated = true;
                     }
-                    this.emit(sw_next_lbl + ":");
+                    this.emit(sw_case_done + ":");
                     this.current_block_terminated = false;
                 }
                 sw_ci = sw_ci + 1;

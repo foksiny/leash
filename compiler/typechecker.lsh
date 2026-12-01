@@ -2946,6 +2946,111 @@ pub def TypeChecker : class {
         return "int";
     }
 
+    // Switch helpers. A switch is equality dispatch, so every case value
+    // must be comparable to the switch value; accepting anything else used
+    // to produce invalid LLVM IR (or a null strcmp at runtime).
+    pub fnc switch_supported(t string) : bool {
+        if t == "int" || t == "uint" || t == "char" || t == "bool" || t == "float" || t == "string" { return true; }
+        return this.enums.isin(t);
+    }
+
+    pub fnc switch_case_key(e Expr) : string {
+        if e == null { return ""; }
+        if e.kind == ExprKind.INT { return "i:" + tostring(e.ival); }
+        if e.kind == ExprKind.FLOAT { return "f:" + tostring(e.fval); }
+        if e.kind == ExprKind.STRING { return "s:" + e.sval; }
+        if e.kind == ExprKind.CHAR { return "c:" + tostring((int)e.cval); }
+        if e.kind == ExprKind.BOOL { return e.bval ? "b:true" : "b:false"; }
+        if e.kind == ExprKind.NIL { return "nil"; }
+        if e.kind == ExprKind.IDENT { return "id:" + e.sval; }
+        if e.kind == ExprKind.UNARY && e.op == "-" { return "-" + this.switch_case_key(e.left); }
+        return "";
+    }
+
+    pub fnc switch_is_int_literal(e Expr) : bool {
+        if e == null { return false; }
+        if e.kind == ExprKind.INT { return true; }
+        return e.kind == ExprKind.UNARY && e.op == "-" && e.left != null && e.left.kind == ExprKind.INT;
+    }
+
+    pub fnc switch_int_literal_value(e Expr) : int<64> {
+        if e.kind == ExprKind.INT { return e.ival; }
+        return -e.left.ival;
+    }
+
+    pub fnc switch_int_bits(t string) : int {
+        tt: string = this.strip_imut(this.resolve_type_alias(this.strip_ref(t)));
+        if tt == "char" { return 8; }
+        return this.int_bits_of_name(tt);
+    }
+
+    pub fnc switch_is_unsigned(t string) : bool {
+        tt: string = this.strip_imut(this.resolve_type_alias(this.strip_ref(t)));
+        if tt == "char" || tt == "uint" { return true; }
+        return tt.bsize > 5 && tt[0] == 'u' && tt[1] == 'i' && tt[2] == 'n' && tt[3] == 't' && tt[4] == '<';
+    }
+
+    pub fnc switch_type_error(sw_full string, ct_full string) : void {
+        msg: string = "Switch case value type '" + ct_full + "' is incompatible with switch expression type '" + sw_full + "'.";
+        msg = this.teach(msg,
+            "Every case is compared with the switch value, so the values must be comparable.",
+            "Use case values of the switch type (or nil for a string switch).",
+            "switch x { case 1, 2 { show(\"small\"); } default { show(\"other\"); } }");
+        this.errors.pushb(msg);
+    }
+
+    pub fnc switch_check_case(sw_full string, sw_base string, cv Expr, seen hash<string,bool>) : void {
+        ct_full: string = this.infer_expr(cv);
+        ct_base: string = this.base_of(this.strip_ref(this.resolve_type_alias(ct_full)));
+
+        if cv.kind == ExprKind.NIL {
+            if sw_base != "string" { this.switch_type_error(sw_full, ct_full); }
+        } else if sw_base == "string" {
+            if ct_base != "string" { this.switch_type_error(sw_full, ct_full); }
+        } else if sw_base == "float" {
+            if !this.is_numeric_base(ct_base) { this.switch_type_error(sw_full, ct_full); }
+        } else if sw_base == "bool" {
+            if ct_base != "bool" { this.switch_type_error(sw_full, ct_full); }
+        } else if sw_base == "int" || sw_base == "uint" || sw_base == "char" {
+            if ct_base == "float" || !this.is_numeric_base(ct_base) {
+                this.switch_type_error(sw_full, ct_full);
+            } else if this.switch_is_int_literal(cv) {
+                w: int = this.switch_int_bits(sw_full);
+                if w > 0 && w < 64 {
+                    v: int<64> = this.switch_int_literal_value(cv);
+                    mod_v: int<64> = 1;
+                    mi: int = 0;
+                    while mi < w { mod_v = mod_v * 2; mi = mi + 1; }
+                    lo: int<64> = 0;
+                    hi: int<64> = mod_v - 1;
+                    if !this.switch_is_unsigned(sw_full) {
+                        lo = -(mod_v / 2);
+                        hi = mod_v / 2 - 1;
+                    }
+                    if v < lo || v > hi {
+                        this.errors.pushb("Switch case value " + tostring(v) + " is out of range for type '" + sw_full + "' (allowed " + tostring(lo) + ".." + tostring(hi) + ").");
+                    }
+                }
+            }
+        } else if this.enums.isin(sw_base) {
+            if ct_base != sw_base { this.switch_type_error(sw_full, ct_full); }
+        }
+
+        this.check_restricted_source(sw_full, cv);
+        if this.restricted_types.isin(sw_full) {
+            this.check_restricted_value(sw_full, "switch value", cv);
+        }
+
+        key: string = this.switch_case_key(cv);
+        if key.bsize > 0 {
+            if seen.isin(key) {
+                this.errors.pushb("Duplicate switch case value '" + key + "' in the same switch; the later case is unreachable.");
+            } else {
+                seen.push(key, true);
+            }
+        }
+    }
+
     pub fnc check_statement(s Stmt) : void {
         if s == null { return; }
         if this.fatal_idx >= 0 { return; }
@@ -3390,8 +3495,22 @@ pub def TypeChecker : class {
         }
 
         if s.kind == StmtKind.SWITCH {
-            this.infer_expr(s.value);
+            sw_full: string = this.infer_expr(s.value);
+            sw_base: string = this.base_of(this.strip_ref(this.resolve_type_alias(sw_full)));
+            sw_ok: bool = this.switch_supported(sw_base);
+            if !sw_ok && sw_base.bsize > 0 {
+                this.errors.pushb("Switch expression type '" + sw_full + "' is not supported; use an integer, float, bool, string or enum value.");
+            }
+            seen_cases: hash<string,bool>;
             foreach _, c in<vector> s.switch_cases {
+                if sw_ok {
+                    cvals: vec<Expr>;
+                    if c.case_values.size > 0 { cvals = c.case_values; }
+                    also c.value != null { cvals.pushb(c.value); }
+                    foreach _, cv in<vector> cvals {
+                        this.switch_check_case(sw_full, sw_base, cv, seen_cases);
+                    }
+                }
                 this.enter_scope();
                 foreach _, cs in<vector> c.body { this.check_statement(cs); }
                 this.exit_scope();
@@ -4368,6 +4487,7 @@ pub def TypeChecker : class {
         }
         if k == StmtKind.CASE {
             c.value = this.clone_expr(s.value);
+            c.case_values = this.clone_exprs(s.case_values);
             c.body = this.clone_stmt_list(s.body);
             return c;
         }

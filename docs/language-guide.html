@@ -48,7 +48,7 @@
       <a href="advanced.html" class="">Standalone pages</a>
       <a href="limitations.html" class="">Known limitations</a>
     </div>
-    <div class="sidenav-foot">Leash 2.4.6</div>
+    <div class="sidenav-foot">Leash 2.4.7</div>
   </aside>
 
   <main class="content" id="main-content">
@@ -68,7 +68,7 @@
           <div class="stat"><div class="value">512</div><div class="label">Maximum integer bit width</div></div>
           <div class="stat"><div class="value">128</div><div class="label">Maximum float bit width</div></div>
           <div class="stat"><div class="value">4</div><div class="label">Built-in collection families</div></div>
-          <div class="stat"><div class="value">2.4.6</div><div class="label">Language version</div></div>
+          <div class="stat"><div class="value">2.4.7</div><div class="label">Language version</div></div>
         </div>
 
         <div class="feature-grid">
@@ -684,22 +684,30 @@
         <p>Variables declared with <code>with</code> are ordinary variables: they may be any type, use <code>:=</code> inference and be reassigned inside the block. The scope is enforced at compile time &mdash; referencing one after its block ends is rejected.</p>
 
         <h3>Switch-case</h3>
-        <p>Leash's <code>switch</code> supports integers, floats, booleans, strings and enums. Each case has its own <code>{ }</code> block, so there is <strong>no fall-through</strong>.</p>
+        <p>Leash's <code>switch</code> supports integers, floats, booleans, strings and enums. Each case has its own <code>{ }</code> block, so there is <strong>no fall-through</strong>. Separate several values with commas to run one block when <em>any</em> of them matches; values are compared left to right and evaluation stops at the first match.</p>
 
         <pre><code><span class="kw">fnc</span> <span class="fn">main</span>() : <span class="kw">void</span> {
   x: <span class="kw">int</span> = 2;
   <span class="kw">switch</span> x {
-    <span class="kw">case</span> 1 {
-      <span class="fn">show</span>(<span class="str">"one"</span>);
-    }
-    <span class="kw">case</span> 2 {
-      <span class="fn">show</span>(<span class="str">"two"</span>);
+    <span class="kw">case</span> 1, 2, 3 {
+      <span class="fn">show</span>(<span class="str">"small"</span>);
     }
     <span class="kw">default</span> {
-      <span class="fn">show</span>(<span class="str">"not one or two"</span>);
+      <span class="fn">show</span>(<span class="str">"not one, two or three"</span>);
+    }
+  }
+  s: <span class="kw">string</span> = <span class="kw">nil</span>;
+  <span class="kw">switch</span> s {
+    <span class="kw">case</span> <span class="str">"ok"</span> {
+      <span class="fn">show</span>(<span class="str">"ok"</span>);
+    }
+    <span class="kw">case</span> <span class="kw">nil</span> {
+      <span class="fn">show</span>(<span class="str">"nil"</span>);
     }
   }
 }</code></pre>
+
+        <p>Case values must be comparable to the switch value: integers (including sized ints), floats, booleans, strings and enums use their natural equality; a string case may also be <code>nil</code>, which matches only <code>nil</code>. The compiler rejects mismatched case types, integer literals outside the switch type's range, unsupported switch types, duplicate literal cases and more than one <code>default</code> block.</p>
 
         <h3><code>stop</code>, <code>continue</code>, <code>empty</code>, <code>ignore</code></h3>
         <p><code>stop</code> exits the innermost loop, <code>continue</code> jumps to the next iteration. <code>empty</code> is a no-op placeholder. <code>ignore</code> immediately exits the current function with the default value for its return type, after running any deferred calls.</p>

@@ -356,7 +356,15 @@ pub def Optimizer : class {
             return;
         }
         if s.kind == StmtKind.CASE {
-            if s.value != null { s.value = this.opt_expr(s.value); }
+            if s.case_values.size > 0 {
+                ci: int = 0;
+                while ci < s.case_values.size {
+                    s.case_values.set(ci, this.opt_expr(s.case_values.get(ci)));
+                    ci = ci + 1;
+                }
+            } also s.value != null {
+                s.value = this.opt_expr(s.value);
+            }
             this.opt_stmts(s.body);
             return;
         }

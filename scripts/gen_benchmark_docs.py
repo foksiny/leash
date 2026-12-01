@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate docs/benchmarks.html from a scripts/benchmark.py JSON file.
 
-Usage: python3 scripts/gen_benchmark_docs.py --json benchmarking/results_2.4.6.json \
+Usage: python3 scripts/gen_benchmark_docs.py --json benchmarking/results_{VERSION}.json \
            --out docs/benchmarks.html --version 2.4.6 --date 2026-11-30
 """
 import html
@@ -243,7 +243,7 @@ html_doc = f'''<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Benchmarks — cross-language performance &amp; memory - Leash documentation</title>
-<meta name="description" content="Measured Leash 2.4.6 benchmark results across 19 tasks and four languages at every optimization level, with median and CPU time, peak RSS, binary size, machine details and reproducible methodology.">
+<meta name="description" content="Measured Leash {VERSION} benchmark results across 19 tasks and four languages at every optimization level, with median and CPU time, peak RSS, binary size, machine details and reproducible methodology.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Crect width=%27100%27 height=%27100%27 rx=%2722%27 fill=%27%23241f4d%27/%3E%3Ctext x=%2750%27 y=%2770%27 font-size=%2760%27 text-anchor=%27middle%27 font-family=%27monospace%27 fill=%27white%27%3EL%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 <script src="docs.js" defer></script>
@@ -316,7 +316,7 @@ html_doc = f'''<!DOCTYPE html>
         <p>Run from the repository root:</p>
         <pre><code>rm -rf ~/.leash/ircache ~/.leash/shcache
 python3 scripts/benchmark.py --langs leash c cpp rust --runs 9 \\
-    --json benchmarking/results_2.4.6.json</code></pre>
+    --json benchmarking/results_{VERSION}.json</code></pre>
         <p>Each cell is compiled once (single-shot compile time), then executed {runs[0] if runs else 'N/A'} times.
         The tables report the <strong>median</strong> wall time with min, max and standard deviation in the
         variability table, plus median user+system CPU time, peak RSS and binary size. The harness caps every
@@ -342,7 +342,7 @@ python3 scripts/benchmark.py --langs leash c cpp rust --runs 9 \\
               <tr><td>OS / kernel</td><td>Pop!_OS 24.04 LTS, Linux 7.2.15 (x86_64)</td></tr>
               <tr><td>Compilers</td><td>gcc/g++ 13.3.0 (C/C++ baselines), clang 18.1.3 (Leash LLVM backend), rustc 1.98.0</td></tr>
               <tr><td>Runtime</td><td>Python 3.12.3 harness, Java 21 available for the JVM target (not part of this matrix)</td></tr>
-              <tr><td>Leash</td><td>2.4.6 self-hosted, default scoped arena, FNV-1a object/IR caches cleared before the run</td></tr>
+              <tr><td>Leash</td><td>{VERSION} self-hosted, default scoped arena, FNV-1a object/IR caches cleared before the run</td></tr>
               <tr><td>Limits</td><td>1024&nbsp;MiB per child, 120&nbsp;s compile/run timeout, 9 runs per cell</td></tr>
             </tbody>
           </table>

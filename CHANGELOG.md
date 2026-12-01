@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.4.7] - 2026-12-01
+
+### Added
+- **Multi-value switch cases.** `case a, b, c { ... }` runs one block when any listed value matches, on both native and JVM backends. Values are compared left to right and evaluation stops at the first match. Added `examples/switchcase_multi.lsh` and `tests/test_switch_multi.py`.
+
+### Fixed
+- **Switch-case safety.** Float switches now emit `fcmp` instead of invalid integer `icmp`; string dispatch is null-safe on both operands and uses length-aware comparison, so `nil` matches only `nil` and never reaches `strcmp`. Case values are type-checked against the switch expression, restricted literal values are validated, and the compiler rejects mismatched types, unsupported switch types, out-of-range integer literals, duplicate literal cases, duplicate `default` blocks and empty/trailing case values. Wide, negative and large integer case values coerce correctly; JVM bool-to-float numeric coercions now work.
+
 ## [2.4.6] - 2026-11-29
 
 ### Changed

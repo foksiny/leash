@@ -176,6 +176,7 @@ pub def Stmt : class {
     pub args: vec<Expr>;
     pub is_showb: bool;
     pub switch_cases: vec<Stmt>;
+    pub case_values: vec<Expr>;  // CASE: one or more values sharing one body
     pub default_block: vec<Stmt>;
     pub line: int;
     pub col: int;
@@ -268,8 +269,12 @@ pub def Stmt : class {
         return s;
     }
 
-    static pub fnc make_case(val Expr, body vec<Stmt>) : Stmt {
-        s: Stmt = Stmt { kind: StmtKind.CASE, name: "", var_type: "", is_infer: false, is_imut: false, op: "", target: null, value: val, cond: null, body: body, for_init: null, for_step: null, is_showb: false };
+    static pub fnc make_case(vals vec<Expr>, body vec<Stmt>) : Stmt {
+        // `value` remains the first value for older consumers; case_values
+        // is the canonical list (case a, b, c { ... }).
+        first: Expr = null;
+        if vals.size > 0 { first = vals.get(0); }
+        s: Stmt = Stmt { kind: StmtKind.CASE, name: "", var_type: "", is_infer: false, is_imut: false, op: "", target: null, value: first, case_values: vals, cond: null, body: body, for_init: null, for_step: null, is_showb: false };
         return s;
     }
 }

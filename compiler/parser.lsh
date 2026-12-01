@@ -2148,13 +2148,29 @@ pub def Parser : class {
             this.consume(Tok.LBRACE, "expected '{' after switch expression");
             cases: vec<Stmt>;
             default_b: vec<Stmt>;
+            seen_default: bool = false;
 
             while !this.check(Tok.RBRACE) && !this.check(Tok.EOF) {
                 if this.match_tok(Tok.CASE) {
-                    c_val: Expr = this.parse_cond();
+                    c_vals: vec<Expr>;
+                    while true {
+                        // `case {` and `case 1, {` are almost certainly a
+                        // missing value, not an empty block or a literal.
+                        if this.check(Tok.LBRACE) {
+                            this.raise_fatal("Expected case value after 'case' or ','", "", this.current());
+                            stop;
+                        }
+                        c_vals.pushb(this.parse_cond());
+                        if this.match_tok(Tok.COMMA) { continue; }
+                        stop;
+                    }
                     c_body: vec<Stmt> = this.parse_block();
-                    cases.pushb(Stmt.make_case(c_val, c_body));
+                    cases.pushb(Stmt.make_case(c_vals, c_body));
                 } also this.match_tok(Tok.DEFAULT) {
+                    if seen_default {
+                        this.raise_fatal("Duplicate 'default' block in switch (a switch may have only one)", "", this.current());
+                    }
+                    seen_default = true;
                     default_b = this.parse_block();
                 } else {
                     show("parse error: expected 'case' or 'default' in switch");
@@ -2365,6 +2381,20 @@ pub def Parser : class {
             rd: vec<Stmt>;
             foreach _, st in<vector> s.default_block { rd.pushb(this.rename_stmt(st, renames)); }
             s.default_block = rd;
+            return s;
+        }
+        if s.kind == StmtKind.CASE {
+            s.value = this.rename_expr(s.value, renames);
+            rcv: vec<Expr>;
+            foreach _, cv in<vector> s.case_values {
+                rcv.pushb(this.rename_expr(cv, renames));
+            }
+            s.case_values = rcv;
+            rcb: vec<Stmt>;
+            foreach _, cst in<vector> s.body {
+                rcb.pushb(this.rename_stmt(cst, renames));
+            }
+            s.body = rcb;
             return s;
         }
         if s.kind == StmtKind.WORKS {
