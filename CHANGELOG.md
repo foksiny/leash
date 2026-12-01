@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.4.8] - 2026-12-01
+
+### Fixed
+- **Switch review hardening.** String case comparison now uses `min(len1, len2)` for `memcmp` (no over-read on unequal lengths or nil stand-ins) and the correct C `i32` return ABI, including 32-bit targets. Integer range checks use exact decimal arithmetic for every width (including `int<63>`, signed/unsigned 64-bit and wider integers), and duplicate keys are canonical and precision-safe across bases and coercions (`1`/`true`, `1`/`1.0`). Large integer-to-float cases use unsigned conversion where needed, JVM switches support `BigInteger` values, and switch-aware return analysis accepts exhaustive case/default returns.
+
 ## [2.4.7] - 2026-12-01
 
 ### Added

@@ -2949,21 +2949,179 @@ pub def TypeChecker : class {
     // Switch helpers. A switch is equality dispatch, so every case value
     // must be comparable to the switch value; accepting anything else used
     // to produce invalid LLVM IR (or a null strcmp at runtime).
+    pub fnc switch_raw_int(e Expr) : string {
+        if e == null { return ""; }
+        if e.kind == ExprKind.INT {
+            if e.sval.bsize > 0 { return e.sval; }
+            return tostring(e.ival);
+        }
+        if e.kind == ExprKind.UNARY && e.op == "-" && e.left != null && e.left.kind == ExprKind.INT {
+            if e.left.sval.bsize > 0 { return "-" + e.left.sval; }
+            return tostring(-e.left.ival);
+        }
+        return "";
+    }
+
+    pub fnc switch_dec_norm(s string) : string {
+        if s.bsize == 0 { return "0"; }
+        i: int = 0;
+        while i < s.bsize - 1 && s[i] == '0' { i = i + 1; }
+        return this.str_slice(s, i, s.bsize);
+    }
+
+    pub fnc switch_digit_str(d int) : string {
+        if d == 0 { return "0"; }
+        if d == 1 { return "1"; }
+        if d == 2 { return "2"; }
+        if d == 3 { return "3"; }
+        if d == 4 { return "4"; }
+        if d == 5 { return "5"; }
+        if d == 6 { return "6"; }
+        if d == 7 { return "7"; }
+        if d == 8 { return "8"; }
+        if d == 9 { return "9"; }
+        return "";
+    }
+
+    // Arbitrary-precision decimal arithmetic. Literal text is retained by
+    // the parser, so range checks need no machine-width integer at all.
+    pub fnc switch_dec_mul_add(s string, mul int, add int) : string {
+        carry: int = add;
+        out: string = "";
+        i: int = s.bsize - 1;
+        while i >= 0 {
+            d: int = this.char_digit(s[i]);
+            v: int = d * mul + carry;
+            out = this.switch_digit_str(v % 10) + out;
+            carry = v / 10;
+            i = i - 1;
+        }
+        while carry > 0 {
+            out = this.switch_digit_str(carry % 10) + out;
+            carry = carry / 10;
+        }
+        return this.switch_dec_norm(out);
+    }
+
+    pub fnc switch_dec_negative(raw string) : bool {
+        return raw.bsize > 0 && raw[0] == '-';
+    }
+
+    pub fnc switch_dec_digits(raw string) : string {
+        base: int = 10;
+        i: int = 0;
+        if i < raw.bsize && (raw[i] == '-' || raw[i] == '+') { i = i + 1; }
+        if i + 1 < raw.bsize && raw[i] == '0' {
+            if raw[i + 1] == 'x' || raw[i + 1] == 'X' { base = 16; i = i + 2; }
+            else if raw[i + 1] == 'b' || raw[i + 1] == 'B' { base = 2; i = i + 2; }
+            else if raw[i + 1] == 'o' || raw[i + 1] == 'O' { base = 8; i = i + 2; }
+        }
+        digits: string = "0";
+        while i < raw.bsize {
+            c: char = raw[i];
+            if c == '_' { i = i + 1; continue; }
+            d: int = -1;
+            if c >= '0' && c <= '9' { d = c - '0'; }
+            else if c >= 'a' && c <= 'f' { d = 10 + (c - 'a'); }
+            else if c >= 'A' && c <= 'F' { d = 10 + (c - 'A'); }
+            if d >= 0 { digits = this.switch_dec_mul_add(digits, base, d); }
+            i = i + 1;
+        }
+        return digits;
+    }
+
+    pub fnc switch_dec_signed(raw string) : string {
+        d: string = this.switch_dec_digits(raw);
+        if this.switch_dec_negative(raw) && d != "0" { return "-" + d; }
+        return d;
+    }
+
+    pub fnc switch_dec_cmp(a string, b string) : int {
+        if a.bsize < b.bsize { return -1; }
+        if a.bsize > b.bsize { return 1; }
+        if a == b { return 0; }
+        if this.str_less(a, b) { return -1; }
+        return 1;
+    }
+
+    pub fnc switch_dec_dec(s string) : string {
+        if s == "0" { return "0"; }
+        out: string = s;
+        i: int = out.bsize - 1;
+        while i >= 0 {
+            d: int = this.char_digit(out[i]);
+            if d > 0 {
+                out = this.str_slice(out, 0, i) + this.switch_digit_str(d - 1) + this.str_slice(out, i + 1, out.bsize);
+                stop;
+            }
+            out = this.str_slice(out, 0, i) + "9" + this.str_slice(out, i + 1, out.bsize);
+            i = i - 1;
+        }
+        return this.switch_dec_norm(out);
+    }
+
+    pub fnc switch_dec_fits(raw string, sw_full string) : bool {
+        w: int = this.switch_int_bits(sw_full);
+        if w <= 0 { return true; }
+        unsigned: bool = this.switch_is_unsigned(sw_full);
+        bound: string = "1";
+        steps: int = unsigned ? w : w - 1;
+        bi: int = 0;
+        while bi < steps {
+            bound = this.switch_dec_mul_add(bound, 2, 0);
+            bi = bi + 1;
+        }
+        digits: string = this.switch_dec_digits(raw);
+        if this.switch_dec_negative(raw) {
+            if unsigned { return digits == "0"; }
+            return this.switch_dec_cmp(digits, bound) <= 0;
+        }
+        maxv: string = this.switch_dec_dec(bound);
+        return this.switch_dec_cmp(digits, maxv) <= 0;
+    }
+
+    pub fnc switch_float_int_fits(raw string) : bool {
+        digits: string = this.switch_dec_digits(raw);
+        if this.switch_dec_negative(raw) {
+            return this.switch_dec_cmp(digits, "9223372036854775808") <= 0;
+        }
+        return this.switch_dec_cmp(digits, "18446744073709551615") <= 0;
+    }
+
     pub fnc switch_supported(t string) : bool {
         if t == "int" || t == "uint" || t == "char" || t == "bool" || t == "float" || t == "string" { return true; }
         return this.enums.isin(t);
     }
 
-    pub fnc switch_case_key(e Expr) : string {
+    pub fnc switch_case_key(e Expr, sw_base string) : string {
         if e == null { return ""; }
-        if e.kind == ExprKind.INT { return "i:" + tostring(e.ival); }
-        if e.kind == ExprKind.FLOAT { return "f:" + tostring(e.fval); }
-        if e.kind == ExprKind.STRING { return "s:" + e.sval; }
-        if e.kind == ExprKind.CHAR { return "c:" + tostring((int)e.cval); }
-        if e.kind == ExprKind.BOOL { return e.bval ? "b:true" : "b:false"; }
-        if e.kind == ExprKind.NIL { return "nil"; }
-        if e.kind == ExprKind.IDENT { return "id:" + e.sval; }
-        if e.kind == ExprKind.UNARY && e.op == "-" { return "-" + this.switch_case_key(e.left); }
+        if sw_base == "float" {
+            if e.kind == ExprKind.FLOAT {
+                raw: string = e.sval;
+                if raw.bsize == 0 { raw = tostring(e.fval); }
+                return "f:" + this.trim_float_text(raw);
+            }
+            if e.kind == ExprKind.INT { return "f:" + this.switch_dec_signed(this.switch_raw_int(e)); }
+            if e.kind == ExprKind.BOOL { return e.bval ? "f:1" : "f:0"; }
+            if e.kind == ExprKind.CHAR { return "f:" + tostring((int)e.cval); }
+        } else if sw_base == "int" || sw_base == "uint" || sw_base == "char" {
+            if e.kind == ExprKind.INT { return "i:" + this.switch_dec_signed(this.switch_raw_int(e)); }
+            if e.kind == ExprKind.BOOL { return e.bval ? "i:1" : "i:0"; }
+            if e.kind == ExprKind.CHAR { return "i:" + tostring((int)e.cval); }
+        } else {
+            if e.kind == ExprKind.INT { return "i:" + this.switch_dec_signed(this.switch_raw_int(e)); }
+            if e.kind == ExprKind.FLOAT {
+                raw2: string = e.sval;
+                if raw2.bsize == 0 { raw2 = tostring(e.fval); }
+                return "f:" + this.trim_float_text(raw2);
+            }
+            if e.kind == ExprKind.STRING { return "s:" + e.sval; }
+            if e.kind == ExprKind.CHAR { return "c:" + tostring((int)e.cval); }
+            if e.kind == ExprKind.BOOL { return e.bval ? "b:true" : "b:false"; }
+            if e.kind == ExprKind.NIL { return "nil"; }
+            if e.kind == ExprKind.IDENT { return "id:" + e.sval; }
+        }
+        if e.kind == ExprKind.UNARY && e.op == "-" { return "-" + this.switch_case_key(e.left, sw_base); }
         return "";
     }
 
@@ -2971,11 +3129,6 @@ pub def TypeChecker : class {
         if e == null { return false; }
         if e.kind == ExprKind.INT { return true; }
         return e.kind == ExprKind.UNARY && e.op == "-" && e.left != null && e.left.kind == ExprKind.INT;
-    }
-
-    pub fnc switch_int_literal_value(e Expr) : int<64> {
-        if e.kind == ExprKind.INT { return e.ival; }
-        return -e.left.ival;
     }
 
     pub fnc switch_int_bits(t string) : int {
@@ -3008,28 +3161,23 @@ pub def TypeChecker : class {
         } else if sw_base == "string" {
             if ct_base != "string" { this.switch_type_error(sw_full, ct_full); }
         } else if sw_base == "float" {
-            if !this.is_numeric_base(ct_base) { this.switch_type_error(sw_full, ct_full); }
+            if !this.is_numeric_base(ct_base) {
+                this.switch_type_error(sw_full, ct_full);
+            } else if this.switch_is_int_literal(cv) {
+                raw: string = this.switch_raw_int(cv);
+                if raw.bsize > 0 && !this.switch_float_int_fits(raw) {
+                    this.errors.pushb("Integer switch case value " + raw + " is too large for a floating-point comparison.");
+                }
+            }
         } else if sw_base == "bool" {
             if ct_base != "bool" { this.switch_type_error(sw_full, ct_full); }
         } else if sw_base == "int" || sw_base == "uint" || sw_base == "char" {
             if ct_base == "float" || !this.is_numeric_base(ct_base) {
                 this.switch_type_error(sw_full, ct_full);
             } else if this.switch_is_int_literal(cv) {
-                w: int = this.switch_int_bits(sw_full);
-                if w > 0 && w < 64 {
-                    v: int<64> = this.switch_int_literal_value(cv);
-                    mod_v: int<64> = 1;
-                    mi: int = 0;
-                    while mi < w { mod_v = mod_v * 2; mi = mi + 1; }
-                    lo: int<64> = 0;
-                    hi: int<64> = mod_v - 1;
-                    if !this.switch_is_unsigned(sw_full) {
-                        lo = -(mod_v / 2);
-                        hi = mod_v / 2 - 1;
-                    }
-                    if v < lo || v > hi {
-                        this.errors.pushb("Switch case value " + tostring(v) + " is out of range for type '" + sw_full + "' (allowed " + tostring(lo) + ".." + tostring(hi) + ").");
-                    }
+                raw: string = this.switch_raw_int(cv);
+                if raw.bsize > 0 && !this.switch_dec_fits(raw, sw_full) {
+                    this.errors.pushb("Switch case value " + raw + " is out of range for type '" + sw_full + "'.");
                 }
             }
         } else if this.enums.isin(sw_base) {
@@ -3041,7 +3189,7 @@ pub def TypeChecker : class {
             this.check_restricted_value(sw_full, "switch value", cv);
         }
 
-        key: string = this.switch_case_key(cv);
+        key: string = this.switch_case_key(cv, sw_base);
         if key.bsize > 0 {
             if seen.isin(key) {
                 this.errors.pushb("Duplicate switch case value '" + key + "' in the same switch; the later case is unreachable.");
@@ -4299,6 +4447,16 @@ pub def TypeChecker : class {
             if s.else_block.size == 0 { return false; }
             if !this.stmt_list_returns(s.then_block) { return false; }
             return this.stmt_list_returns(s.else_block);
+        }
+        if s.kind == StmtKind.SWITCH {
+            // A switch is an exhaustive return only with a default and a
+            // return on every case path (multi-value cases share one body).
+            if s.default_block.size == 0 { return false; }
+            if !this.stmt_list_returns(s.default_block) { return false; }
+            foreach _, c in<vector> s.switch_cases {
+                if !this.stmt_list_returns(c.body) { return false; }
+            }
+            return true;
         }
         return false;
     }

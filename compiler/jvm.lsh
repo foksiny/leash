@@ -7720,7 +7720,7 @@ pub def JvmGen : class {
     pub fnc gen_switch(s Stmt) : void {
         sw_t: string = this.expr_type(s.value);
         sw_d: string = this.jdesc(sw_t);
-        if sw_d != "I" && sw_d != "Z" && sw_d != "J" && sw_d != "D" && sw_d != "Ljava/lang/String;" {
+        if sw_d != "I" && sw_d != "Z" && sw_d != "J" && sw_d != "D" && sw_d != "Ljava/lang/String;" && sw_d != "Ljava/math/BigInteger;" {
             this.jvm_unsupported("switch on '" + sw_t + "'");
             return;
         }
@@ -7749,8 +7749,12 @@ pub def JvmGen : class {
                     this.cur_method.store_local(sw_d, c_slot);
                     this.cur_method.load_local(sw_d, sw_slot);
                     this.cur_method.load_local(sw_d, c_slot);
-                    if sw_d == "Ljava/lang/String;" {
-                        this.emit_invoke(JOp.INVOKESTATIC, "java/util/Objects", "equals", "(Ljava/lang/Object;Ljava/lang/Object;)Z");
+                    if sw_d == "Ljava/lang/String;" || sw_d == "Ljava/math/BigInteger;" {
+                        if sw_d == "Ljava/math/BigInteger;" {
+                            this.emit_invoke(JOp.INVOKEVIRTUAL, "java/math/BigInteger", "equals", "(Ljava/lang/Object;)Z");
+                        } else {
+                            this.emit_invoke(JOp.INVOKESTATIC, "java/util/Objects", "equals", "(Ljava/lang/Object;Ljava/lang/Object;)Z");
+                        }
                         this.cur_method.branch(JOp.IFNE, body_lbl, 1);
                     } also sw_d == "J" {
                         this.cur_method.op(JOp.LCMP, -3);

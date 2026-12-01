@@ -48,7 +48,7 @@
       <a href="advanced.html" class="">Standalone pages</a>
       <a href="limitations.html" class="">Known limitations</a>
     </div>
-    <div class="sidenav-foot">Leash 2.4.7</div>
+    <div class="sidenav-foot">Leash 2.4.8</div>
   </aside>
 
   <main class="content" id="main-content">
@@ -1112,10 +1112,10 @@ entry:
           <table>
             <thead><tr><th>Method</th><th>Description</th></tr></thead>
             <tbody>
-              <tr><td><code>crc32(data)</code></td><td>Standard CRC-32 (IEEE 802.3), returned as positive <code>int&lt;64&gt;</code>; "12.4.7789" &rarr; 0xCBF43926</td></tr>
+              <tr><td><code>crc32(data)</code></td><td>Standard CRC-32 (IEEE 802.3), returned as positive <code>int&lt;64&gt;</code>; "12.4.8789" &rarr; 0xCBF43926</td></tr>
               <tr><td><code>crc32_bytes(bytes)</code></td><td>CRC-32 over raw bytes</td></tr>
               <tr><td><code>crc32_hex(data)</code></td><td>8-char lowercase hex form</td></tr>
-              <tr><td><code>crc16_ccitt(data)</code></td><td>CRC-16/CCITT-FALSE; "12.4.7789" &rarr; 0x29B1</td></tr>
+              <tr><td><code>crc16_ccitt(data)</code></td><td>CRC-16/CCITT-FALSE; "12.4.8789" &rarr; 0x29B1</td></tr>
               <tr><td><code>adler32(data)</code></td><td>Adler-32 (zlib-compatible)</td></tr>
               <tr><td><code>checksum_file(path)</code></td><td>CRC-32 of file contents; -1 if missing</td></tr>
             </tbody>
@@ -1622,7 +1622,7 @@ entry:
               <tr><td><code>games::cards::Cards</code></td><td>52-card deck, Fisher-Yates shuffle, suit/rank helpers</td></tr>
               <tr><td><code>games::board::Board</code></td><td>3&times;3 tic-tac-toe state &amp; win/draw detection</td></tr>
               <tr><td><code>time::duration::Duration</code></td><td><code>of_seconds(90061)</code> &rarr; "1d 1h 1m 1s"</td></tr>
-              <tr><td><code>finance::money::Money</code></td><td>Cent-based currency formatting (<code>usd(12.4.77)</code> &rarr; "$12,345.67")</td></tr>
+              <tr><td><code>finance::money::Money</code></td><td>Cent-based currency formatting (<code>usd(12.4.87)</code> &rarr; "$12,345.67")</td></tr>
               <tr><td><code>finance::interest::Interest</code></td><td><code>simple / compound / monthly_payment / years_to_grow</code></td></tr>
               <tr><td><code>geo::coords::Coords</code></td><td>Lat/lon validation, haversine distance in km</td></tr>
               <tr><td><code>testing::asserts::Asserts</code></td><td>self-counting assertion helper for tests (<code>ok / eq_int / eq_str / eq_float / summarize</code>)</td></tr>

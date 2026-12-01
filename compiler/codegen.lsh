@@ -6881,9 +6881,9 @@ pub def CodeGen : class {
             byt: string = this.new_reg();
             this.emit("  " + byt + " = mul i64 " + la + ", " + tostring(eb));
             mc: string = this.new_reg();
-            this.emit("  " + mc + " = call i64 @memcmp(i8* " + ba + ", i8* " + bb + ", i64 " + byt + ")");
+            this.emit("  " + mc + " = call i32 @memcmp(i8* " + ba + ", i8* " + bb + ", i64 " + byt + ")");
             mceq: string = this.new_reg();
-            this.emit("  " + mceq + " = icmp eq i64 " + mc + ", 0");
+            this.emit("  " + mceq + " = icmp eq i32 " + mc + ", 0");
             cont: string = this.new_reg();
             this.emit("  " + cont + " = or i1 " + ptq + ", " + mceq + "");
             res: string = this.new_reg();
@@ -10467,7 +10467,14 @@ pub def CodeGen : class {
         }
         if e.kind == ExprKind.INT && this.is_float_lty(sw_lty) {
             r: string = this.new_reg();
-            this.emit("  " + r + " = sitofp i64 " + val + " to " + sw_lty);
+            // Positive literals beyond signed i64 wrap in the parser's
+            // cached value; use uitofp for those, not a negative sitofp.
+            neg: bool = e.sval.bsize > 0 && e.sval[0] == '-';
+            if !neg && e.ival < 0 {
+                this.emit("  " + r + " = uitofp i64 " + val + " to " + sw_lty);
+            } else {
+                this.emit("  " + r + " = sitofp i64 " + val + " to " + sw_lty);
+            }
             return r;
         }
         if e.kind == ExprKind.BOOL || e.kind == ExprKind.CHAR {
@@ -10521,10 +10528,17 @@ pub def CodeGen : class {
             this.emit("  " + lb + " = call i64 @leash_str_bsize(i8* " + cval + ")");
             leq: string = this.new_reg();
             this.emit("  " + leq + " = icmp eq i64 " + la + ", " + lb);
+            // memcmp must never read past the shorter operand (or the
+            // empty-string stand-in for a null one). Length equality is
+            // checked separately below, so min() is sufficient here.
+            lmin: string = this.new_reg();
+            lsel: string = this.new_reg();
+            this.emit("  " + lsel + " = icmp ult i64 " + la + ", " + lb);
+            this.emit("  " + lmin + " = select i1 " + lsel + ", i64 " + la + ", i64 " + lb);
             mc: string = this.new_reg();
-            this.emit("  " + mc + " = call i64 @memcmp(i8* " + sa + ", i8* " + sb + ", i64 " + la + ")");
+            this.emit("  " + mc + " = call i32 @memcmp(i8* " + sa + ", i8* " + sb + ", i64 " + lmin + ")");
             eqz: string = this.new_reg();
-            this.emit("  " + eqz + " = icmp eq i64 " + mc + ", 0");
+            this.emit("  " + eqz + " = icmp eq i32 " + mc + ", 0");
             bothlen: string = this.new_reg();
             this.emit("  " + bothlen + " = and i1 " + leq + ", " + eqz);
             nn1: string = this.new_reg();
@@ -13644,7 +13658,7 @@ pub def CodeGen : class {
                     "declare i8* @strcpy(i8*, i8*)\n" +
                     "declare i8* @strcat(i8*, i8*)\n" +
                     "declare i32 @strcmp(i8*, i8*)\n" +
-                    "declare i64 @memcmp(i8*, i8*, i64)\n" +
+                    "declare i32 @memcmp(i8*, i8*, i64)\n" +
                     "declare void @leash_gc_init()\n" +
                     "declare void @leash_gc_register_scan_region(i8*, i64)\n" +
                     "declare void @leash_gc_shutdown()\n" +

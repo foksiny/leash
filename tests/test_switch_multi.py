@@ -92,9 +92,9 @@ fnc main {
     }
 }
 '''
-        self.assertIn("small", self._run_source(src))
-        self.assertIn("mid", self._run_source(src.replace("x: int = 3", "x: int = 4")))
-        self.assertIn("other", self._run_source(src.replace("x: int = 3", "x: int = 9")))
+        self.assertEqual(self._run_source(src).strip(), "small")
+        self.assertEqual(self._run_source(src.replace("x: int = 3", "x: int = 4")).strip(), "mid")
+        self.assertEqual(self._run_source(src.replace("x: int = 3", "x: int = 9")).strip(), "other")
 
     def test_bool_and_enum_multi(self):
         src = '''def Color : enum { RED, GREEN, BLUE };
@@ -222,6 +222,117 @@ fnc main() : void {
         out = self._run_source(src)
         self.assertIn("big int", out)
         self.assertIn("big float", out)
+
+    def test_unequal_length_strings_do_not_overread(self):
+        src = '''fnc main() : void {
+    x: string = "error";
+    switch x {
+        case "ok" { show("wrong"); }
+        case "error" { show("right"); }
+        default { show("default"); }
+    }
+}
+'''
+        self.assertEqual(self._run_source(src).strip(), "right")
+
+    def test_int63_and_int64_boundaries(self):
+        src = '''fnc main() : void {
+    a: int<63> = 0;
+    switch a {
+        case 0 { show("zero63"); }
+        default { show("default"); }
+    }
+    b: int<64> = 9223372036854775807;
+    switch b {
+        case 9223372036854775807 { show("max64"); }
+        default { show("default"); }
+    }
+}
+'''
+        out = self._run_source(src)
+        self.assertIn("zero63", out)
+        self.assertIn("max64", out)
+        self._expect_error('''fnc main() : void {
+    x: int<64> = 0;
+    switch x {
+        case 9223372036854775808 { show("bad"); }
+    }
+}
+''', "out of range for type 'int<64>'")
+        self._expect_error('''fnc main() : void {
+    x: uint<64> = 0;
+    switch x {
+        case -1 { show("bad"); }
+    }
+}
+''', "out of range for type 'uint<64>'")
+
+    def test_wide_int_switch_native_and_jvm(self):
+        src = '''fnc main() : void {
+    x: int<128> = 170141183460469231731687303715884105727;
+    switch x {
+        case 170141183460469231731687303715884105727 { show("wide"); }
+        case 1, 2 { show("small"); }
+        default { show("default"); }
+    }
+}
+'''
+        self.assertEqual(self._run_source(src).strip(), "wide")
+        self.assertEqual(self._run_jvm(src).strip(), "wide")
+
+    def test_duplicate_keys_are_precise_and_canonical(self):
+        # Distinct nearby floats must not be rejected by six-place rounding.
+        src = '''fnc main() : void {
+    x: float = 1.0000001;
+    switch x {
+        case 1.0000001 { show("near"); }
+        case 1.0000002 { show("far"); }
+    }
+}
+'''
+        self.assertIn("near", self._run_source(src))
+        self._expect_error('''fnc main() : void {
+    x: float = 1.0;
+    switch x {
+        case 1 { show("one"); }
+        case 1.0 { show("duplicate"); }
+    }
+}
+''', "Duplicate switch case value")
+        self._expect_error('''fnc main() : void {
+    x: int = 1;
+    switch x {
+        case 1 { show("one"); }
+        case true { show("duplicate"); }
+    }
+}
+''', "Duplicate switch case value")
+        self._expect_error('''fnc main() : void {
+    x: int = 16;
+    switch x {
+        case 0x10 { show("hex"); }
+        case 16 { show("duplicate"); }
+    }
+}
+''', "Duplicate switch case value")
+
+    def test_large_float_integer_literal(self):
+        src = '''fnc main() : void {
+    f: float = 18446744073709551615.0;
+    switch f {
+        case 18446744073709551615 { show("uint64 max float"); }
+        default { show("default"); }
+    }
+}
+'''
+        self.assertIn("uint64 max float", self._run_source(src))
+        self._expect_error('''fnc main() : void {
+    f: float = 0.0;
+    switch f {
+        case 18446744073709551616 { show("bad"); }
+    }
+}
+''', "too large for a floating-point comparison")
 
     def test_string_nil_is_safe(self):
         src = '''fnc main() : void {
@@ -410,6 +521,32 @@ fnc main() : void {
         out = self._run_jvm(src)
         for expected in ("small", "bool", "cool", "float small"):
             self.assertIn(expected, out)
+        self.assertNotIn("warm", out)
+        self.assertNotIn("other", out)
+
+    def test_jvm_side_effect_short_circuit_and_return(self):
+        src = '''count: int = 0;
+fnc bump() : int {
+    count = count + 1;
+    return 2;
+}
+fnc pick(x int) : int {
+    switch x {
+        case 1, bump(), 3 { return 7; }
+        default { return 9; }
+    }
+}
+fnc main() : void {
+    show(pick(1));
+    show(count);
+    show(pick(2));
+    show(count);
+    show(pick(8));
+}
+'''
+        out = self._run_jvm(src)
+        lines = [l for l in out.splitlines() if l.strip()]
+        self.assertEqual(lines, ["7", "0", "7", "1", "9"])
 
     def test_jvm_nil_safe(self):
         src = '''fnc main() : void {
