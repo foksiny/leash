@@ -193,5 +193,36 @@ fnc main() { show(fib(20)); }
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertTrue(run.stdout.strip())
 
+    def test_o3_o4_binary_sizes_shrink(self):
+        """O2 -> O3 -> O4 must produce strictly smaller native binaries.
+
+        Uses LLD safe ICF when available; skip only when LLD is missing.
+        """
+        import shutil
+        if not shutil.which("ld.lld"):
+            self.skipTest("ld.lld not installed; safe ICF unavailable")
+        src = """\
+fnc fib(n: int<64>) : int<64> {
+    if n == 0 { return 0; }
+    also n == 1 { return 1; }
+    else { return fib(n - 1) + fib(n - 2); }
+}
+fnc main() { show(fib(20)); show(1.5 + 2.5); }
+"""
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "size.lsh")
+            with open(path, "w") as fh:
+                fh.write(src)
+            sizes = {}
+            for opt in ("2", "3", "4"):
+                exe = os.path.join(td, "size_O" + opt)
+                r = subprocess.run([LEASHC, "compile", path, "-O" + opt, "to", exe],
+                                   cwd=ROOT, capture_output=True, text=True, timeout=180)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                sizes[opt] = os.path.getsize(exe)
+            self.assertLess(sizes["3"], sizes["2"], f"O3 not smaller: {sizes}")
+            self.assertLess(sizes["4"], sizes["3"], f"O4 not smaller than O3: {sizes}")
+
+
 if __name__ == "__main__":
     unittest.main()
