@@ -338,14 +338,14 @@ leash run program.lsh --opt 3 -ov</code></pre>
             <tbody>
               <tr><td>Precise arithmetic</td><td>Plain <code>add</code>/<code>sub</code>/<code>mul</code> and <code>fadd</code>/<code>fmul</code>/<code>fdiv</code>; no fast-math or no-wrap flags</td></tr>
               <tr><td>String self-append fusion</td><td><code>s = s + a + b</code> emits a <code>leash_str_append*</code> chain that reuses the buffer when exclusively owned</td></tr>
-              <tr><td>Recursive-call cloning (O3/O4)</td><td>Native levels clone the unroll chain (depth 4 at O3, 8 at O4) so thin LTO can inline it</td></tr>
+              <tr><td>Recursive-call cloning (O3/O4)</td><td>Native levels clone the unroll chain (depth 4) so thin LTO can inline it</td></tr>
               <tr><td>Arena-aware IR tiers</td><td>O2+ adds exact trip-count reserves and hash pre-sizing; O3/O4 add nested-loop folding and fused keys</td></tr>
             </tbody>
           </table>
         </div>
 
         <h2 id="lto">Link-Time Optimization (LTO)</h2>
-        <p>Thin LTO is <strong>automatic at O3 and O4</strong> on native targets: the compiler passes <code>-flto=thin -fno-plt</code> to clang and builds the runtime objects with <code>-O3 -flto=thin</code>. There is no <code>--lto</code> flag, and full LTO and profile-guided optimization (<code>--pgo-*</code>) are not implemented. On cross targets and at O0&ndash;O2 no LTO is used.</p>
+        <p>Thin LTO is <strong>automatic at O3 and O4</strong> on native targets: the compiler passes <code>-flto=thin -fno-plt</code> to clang and builds the runtime objects with <code>-O3 -flto=thin</code>. Native O3/O4 and <code>-Os</code>/<code>-Oz</code> also use <code>-Wl,--icf=safe</code> with <code>-fuse-ld=lld</code> when LLD is available; address-significant functions are not folded. There is no <code>--lto</code> flag, and full LTO and profile-guided optimization (<code>--pgo-*</code>) are not implemented. On cross targets and at O0&ndash;O2 no LTO is used.</p>
         <pre><code><span class="cm"># O3/O4 enable thin LTO automatically on native targets</span>
 leash compile program.lsh --opt 3
 leash compile program.lsh -O4</code></pre>
