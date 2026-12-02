@@ -1,4 +1,4 @@
-/* Leash documentation — shared behaviour, version 2.4.9
+/* Leash documentation — shared behaviour, version 2.4.10
  * - theme toggle (persisted in localStorage)
  * - client-side search over a compact topic index
  * - reading progress, heading anchors, copy buttons, mobile nav
@@ -126,7 +126,7 @@
     if (main) {
         var foot = document.createElement('div');
         foot.className = 'page-footer';
-        foot.innerHTML = 'Leash 2.4.9 documentation &middot; <a href="index.html">Overview</a>' +
+        foot.innerHTML = 'Leash 2.4.10 documentation &middot; <a href="index.html">Overview</a>' +
             ' &middot; <a href="https://github.com/foksiny/leash">Source</a>';
         main.appendChild(foot);
     }
@@ -167,7 +167,7 @@
         ['Runtime environment variables', 'advanced.html#arena-env', 'LEASH_ARENA_POISON, VERIFY, ESCAPE_SNAPSHOT, STATS'],
         ['Editor support', 'getting-started.html#editor-support', 'vscode, lsp, diagnostics, completion, hover, npm test'],
         ['Cross-thread roots', 'concurrency.html', 'spawn, worker pointee, container, class, shared registry'],
-        ['New in 2.4.9', 'index.html#whats-new', 'arena container speed, lower memory, smaller binaries']
+        ['New in 2.4.10', 'index.html#whats-new', 'smaller O3/O4 binaries, O4 self-hosting']
     ];
     var input = document.getElementById('doc-search');
     if (!input) return;

@@ -48,7 +48,7 @@
       <a href="advanced.html" class="">Standalone pages</a>
       <a href="limitations.html" class="">Known limitations</a>
     </div>
-    <div class="sidenav-foot">Leash 2.4.9</div>
+    <div class="sidenav-foot">Leash 2.4.10</div>
   </aside>
 
   <main class="content" id="main-content">
@@ -126,6 +126,7 @@
         <p>The fixed-point check is a hard gate, not a warning. If the IR emitted by Stage 2 and Stage 3 differs after normalizing comments and whitespace, the bootstrap fails and no <code>bin/leashc</code> is installed. This catches compiler regressions that would otherwise compound across generations &mdash; a change that alters codegen changes the compiler that performs the next codegen, so the pipeline must stabilize before it is trusted.</p>
 
         <div class="callout callout-success"><strong>Why three stages?</strong> Stage 1 proves the seed can compile the compiler. Stage 2 is the first self-compiled generation. Stage 3 is what Stage 2 produces; comparing the last two generations verifies the compiler reproduces itself exactly.</div>
+        <p>Stage 1, Stage 2, Stage 3 and the fixed-point dumps build the compiler with <code>-O4</code>. Ordinary programs remain <code>-O2</code> unless you request another level.</p>
 
         <h2 id="build">Building it</h2>
 

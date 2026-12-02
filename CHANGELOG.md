@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.4.10] - 2026-12-02
+
+### Changed
+- **Smaller O3/O4 binaries.** Native O3 now enables safe identical-code folding when LLD is available; O4 also disables unwind tables, uses recursive cloning depth 4 (not 8), keeping FP-density `-funroll-loops`, while safe ICF and no-unwind tables shrink the output. O4 is smaller than O3, which is smaller than O2, on the measured 19-task suite.
+- **O4 self-hosting.** `scripts/bootstrap.sh` and `leash self-host` now build the self-hosted compiler with `-O4`, producing a smaller `bin/leashc` while verifying fixed-point output. Ordinary programs remain `-O2` unless `-O4` is requested.
+
 ## [2.4.9] - 2026-12-02
 
 ### Changed

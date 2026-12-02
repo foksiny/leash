@@ -56,10 +56,10 @@ else
 fi
 
 echo "[bootstrap] Stage 1: bin/leashc_stage1 compiles compiler/main.lsh -> bin/leashc_stage2"
-bin/leashc_stage1 compile compiler/main.lsh to bin/leashc_stage2
+bin/leashc_stage1 compile compiler/main.lsh -O4 to bin/leashc_stage2
 
 echo "[bootstrap] Stage 2: bin/leashc_stage2 compiles compiler/main.lsh -> bin/leashc_stage3"
-bin/leashc_stage2 compile compiler/main.lsh to bin/leashc_stage3
+bin/leashc_stage2 compile compiler/main.lsh -O4 to bin/leashc_stage3
 
 # Always regenerate both IRs explicitly: a plain compile only writes the
 # temporary .ll when its object cache misses, so relying on those leftovers
@@ -67,8 +67,8 @@ bin/leashc_stage2 compile compiler/main.lsh to bin/leashc_stage3
 IR2="/tmp/leashc_boot_stage2"
 IR3="/tmp/leashc_boot_stage3"
 rm -f "$IR2.ll" "$IR3.ll"
-bin/leashc_stage2 compile compiler/main.lsh --emit-llvm to "$IR2"
-bin/leashc_stage3 compile compiler/main.lsh --emit-llvm to "$IR3"
+bin/leashc_stage2 compile compiler/main.lsh -O4 --emit-llvm to "$IR2"
+bin/leashc_stage3 compile compiler/main.lsh -O4 --emit-llvm to "$IR3"
 
 echo "[bootstrap] Comparing Stage 2 IR vs Stage 3 IR for fixed point..."
 if diff <(grep -v '^;' "$IR2.ll" | tr -d ' ') <(grep -v '^;' "$IR3.ll" | tr -d ' ') > /dev/null; then

@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Compiler &amp; CLI - Leash documentation</title>
-<meta name="description" content="The complete reference for the Leash 2.4.9 command line: every command and flag, compilation targets, memory modes, the optimization pipeline, diagnostics and targets.">
+<meta name="description" content="The complete reference for the Leash 2.4.10 command line: every command and flag, compilation targets, memory modes, the optimization pipeline, diagnostics and targets.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Crect width=%27100%27 height=%27100%27 rx=%2722%27 fill=%27%23241f4d%27/%3E%3Ctext x=%2750%27 y=%2770%27 font-size=%2760%27 text-anchor=%27middle%27 font-family=%27monospace%27 fill=%27white%27%3EL%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 <script src="docs.js" defer></script>
@@ -48,7 +48,7 @@
       <a href="advanced.html" class="">Standalone pages</a>
       <a href="limitations.html" class="">Known limitations</a>
     </div>
-    <div class="sidenav-foot">Leash 2.4.9</div>
+    <div class="sidenav-foot">Leash 2.4.10</div>
   </aside>
 
   <main class="content" id="main-content">
@@ -74,7 +74,7 @@
               <tr><td><code>leash pkg &lt;subcommand&gt;</code></td><td>Package manager: init/publish/install/uninstall/list/info/update/add/lock/search (see the <a href="package-manager.html">Package Manager</a> page)</td></tr>
               <tr><td><code>leash self-host</code></td><td>3-stage bootstrap + fixed-point check; rebuilds <code>bin/leashc</code> from the current sources (see <a href="self-hosted.html">Self-Hosted Compiler</a>)</td></tr>
               <tr><td><code>leash update</code></td><td>Update Leash to the latest version</td></tr>
-              <tr><td><code>leash version</code></td><td>Print version information (<code>leash 2.4.9 (self-hosted)</code>)</td></tr>
+              <tr><td><code>leash version</code></td><td>Print version information (<code>leash 2.4.10 (self-hosted)</code>)</td></tr>
               <tr><td><code>leash help [command]</code></td><td>Show help, optionally for one command</td></tr>
             </tbody>
           </table>
@@ -301,13 +301,13 @@ leash compile myprogram.lsh --gc        <span class="cm"># mark-and-sweep GC</sp
               <tr><td><code>-O1</code></td><td>Basic</td><td><code>-O1</code> backend; runtime <code>-O1</code></td></tr>
               <tr><td><code>-O2</code></td><td>Standard</td><td><code>-O2</code> backend + arena IR tier 2 (exact trip-count reserves, hash pre-sizing); runtime <code>-O2</code></td></tr>
               <tr><td><code>-O3</code></td><td>Aggressive</td><td>O2 + thin LTO (<code>-flto=thin -fno-plt</code>) + recursive-call unrolling (depth 4) + arena IR tier 3; runtime <code>-O3 -flto=thin</code></td></tr>
-              <tr><td><code>-O4</code></td><td>Maximum</td><td>O3 + <code>-march=native -mtune=native</code> + deeper recursive-call unrolling (depth 8); runtime <code>-O3 -flto=thin</code></td></tr>
+              <tr><td><code>-O4</code></td><td>Maximum</td><td>O3 + <code>-march=native -mtune=native</code> + no unwind tables + safe ICF when LLD is available; recursive cloning depth 4; FP-density <code>-funroll-loops</code>; runtime <code>-O3 -flto=thin</code></td></tr>
               <tr><td><code>-Os</code></td><td>Size</td><td>Size-oriented backend; arena IR tier 2</td></tr>
               <tr><td><code>-Oz</code></td><td>Minimum size</td><td>Additional size reductions; arena IR tier 2</td></tr>
             </tbody>
           </table>
         </div>
-        <p><strong>The -O scale is monotonic by construction.</strong> Every level is a strict superset of the one below it: O2 is the full <code>-O2</code> backend plus the arena&rsquo;s IR tier 2, O3 adds thin LTO and recursive-call unrolling, and O4 adds native code generation and a deeper unroll. No level ever disables an optimization enabled by a lower one. Earlier releases silently pinned O2/O3/O4 to <code>-O1</code> because clang&rsquo;s stock <code>-O2</code>/<code>-O3</code> regressed call-heavy IR; the recursive-call clone chains now give LLVM the inlining it could not perform on a genuinely recursive function, so the stock pipeline is a win again. Cross targets deliberately skip LTO/unrolling. Wall-clock numbers on tiny programs can still tie or vary with noise, but the optimization <em>contract</em> is stable and checked by <code>tests/test_opt_scale.py</code>.</p>
+        <p><strong>The -O scale is monotonic by construction.</strong> Every level is a strict superset of the one below it: O2 is the full <code>-O2</code> backend plus the arena&rsquo;s IR tier 2, O3 adds thin LTO and recursive-call unrolling, and O4 adds native code generation while shrinking output. No level ever disables an optimization enabled by a lower one. Earlier releases silently pinned O2/O3/O4 to <code>-O1</code> because clang&rsquo;s stock <code>-O2</code>/<code>-O3</code> regressed call-heavy IR; the recursive-call clone chains now give LLVM the inlining it could not perform on a genuinely recursive function, so the stock pipeline is a win again. Cross targets deliberately skip LTO/unrolling. Wall-clock numbers on tiny programs can still tie or vary with noise, but the optimization <em>contract</em> is stable and checked by <code>tests/test_opt_scale.py</code>.</p>
         <pre><code>leash compile program.lsh --opt 3
 leash run program.lsh -O s</code></pre>
         <div class="callout callout-info">Optimization occurs at <strong>three layers</strong>: Leash AST (frontend), LLVM IR (middle-end), and C runtime (link-time). The <code>-O</code> flag controls all three simultaneously.</div>

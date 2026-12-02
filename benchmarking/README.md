@@ -13,7 +13,7 @@ reproducibility notes and the per-task fairness reasoning.
 # Default: Leash builds use the compiler's scoped arena (the native default).
 rm -rf ~/.leash/ircache ~/.leash/shcache
 python3 scripts/benchmark.py --langs leash c cpp rust --runs 9 \
-    --json benchmarking/results_2.4.9.json
+    --json benchmarking/results_2.4.10.json
 
 # Explicit GC builds instead:
 LEASH_BENCH_GC=1 python3 scripts/benchmark.py --langs leash --runs 9
@@ -26,7 +26,7 @@ LEASH_BENCH_ARENA=1 python3 scripts/benchmark.py --langs leash --runs 9
 checking them in. Regenerate the docs page from a JSON file with:
 
 ```bash
-python3 scripts/gen_benchmark_docs.py --json benchmarking/results_2.4.9.json \
+python3 scripts/gen_benchmark_docs.py --json benchmarking/results_2.4.10.json \
     --out docs/benchmarks.html --version 2.4.6 --date 2026-11-30
 ``` The sources for every task are checked in under `tasks/`
 so every cell can be audited. Language coverage is **not** uniform:

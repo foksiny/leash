@@ -1183,7 +1183,9 @@ pub def CompilerDriver : class {
         if is_native_tgt && opt_level == "3" {
             ir_lines = cg.unroll_recursive_ir(ir_lines, 4, 96);
         } also is_native_tgt && opt_level == "4" {
-            ir_lines = cg.unroll_recursive_ir(ir_lines, 8, 80);
+            // Keep O4's size promise: cloning depth 4 already gives LTO
+            // its inlining chain; depth 8 bloats code without requiring it.
+            ir_lines = cg.unroll_recursive_ir(ir_lines, 4, 96);
         }
         if cg.arena_audit_errors > 0 {
             show("error: ", tostring(cg.arena_audit_errors), " arena lifetime error(s); not emitting output");
@@ -1294,12 +1296,15 @@ pub def CompilerDriver : class {
         }
         also opt_level == "4" {
             // O4 = O3 + native code generation (AVX2/AVX512 for fp
-            // kernels, native tuning for call-heavy code) and a deeper
-            // recursion-unroll chain.
+            // kernels, native tuning for call-heavy code). FP-density
+            // unroll-loops can help speed; size is shrunk by LTO + safe ICF
+            // + no-unwind tables.
             if is_native_tgt {
                 opt_flag = "-O2 -flto=thin -fno-plt -march=native -mtune=native";
-                // Select the loop-unroll flag from the emitted IR: it helps
-                // FP-heavy AI kernels but regresses integer call-heavy code.
+                opt_flag = opt_flag + " -fno-unwind-tables -fno-asynchronous-unwind-tables";
+                // Keep native FP-density unrolling for speed, but apply it
+                // before safe ICF/no-unwind size shrinking; O4 can still
+                // end up smaller than O3. (Contract: tests/test_opt_scale.py)
                 fp_ops: int = 0;
                 if ir_stream {
                     fp_count: string = this.exec_out("grep -c -E ' f(add|mul|sub|div) ' " + Path.shq(stream_ir));
@@ -1309,7 +1314,6 @@ pub def CompilerDriver : class {
                         fi = fi + 1;
                     }
                 } else {
-                    // O3/O4 keep the IR in memory for recursive unrolling.
                     fp_ops = this.count_fp_ops(ir_lines);
                 }
                 if fp_ops > 64 { opt_flag = opt_flag + " -funroll-loops"; }
@@ -1469,7 +1473,7 @@ pub def CompilerDriver : class {
         // costs link CPU; falls back silently when ld.lld is absent; cross
         // targets and static musl are unaffected.
         use_lld_icf: bool = is_native_tgt && !static_link &&
-                           (opt_level == "s" || opt_level == "z") &&
+                           (opt_level == "3" || opt_level == "4" || opt_level == "s" || opt_level == "z") &&
                            this.exec_out("command -v ld.lld 2>/dev/null").bsize > 0;
         if use_lld_icf {
             // ICF=safe, not all: folding identical functions regardless of
@@ -1583,7 +1587,10 @@ pub def CompilerDriver : class {
             if is_native_tgt { rt_opt = "-O3 -flto=thin"; } else { rt_opt = "-O3"; }
         }
         if opt_level == "4" {
-            if is_native_tgt { rt_opt = "-O3 -flto=thin"; } else { rt_opt = "-O3"; }
+            // O4 is also size-constrained: no DWARF/unwind tables for
+            // the runtime and generated program. Leash does not longjmp
+            // out of C frames; setjmp-for-register-spilling is unaffected.
+            if is_native_tgt { rt_opt = "-O3 -flto=thin -fno-unwind-tables -fno-asynchronous-unwind-tables"; } else { rt_opt = "-O3"; }
         }
         rsp_rt: string = rsp_dir + "/ccrt_" + tostring(this.fnv_str("rt|" + cc_bin + "|" + cc_flags + "|" + rt_extra + "|" + rt_opt)) + ".rsp";
         f_rt_rsp: File = File.open(rsp_rt, "w");
