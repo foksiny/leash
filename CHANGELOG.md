@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.4.9] - 2026-12-02
+
+### Changed
+- **Faster arena containers.** `leasharena_container_ref` now validates its cached container slot once and returns it directly instead of nesting `container_handle` + `ah_container_ptr` + `leasharena_handle_require`; slow paths retain `leasharena_handle_require`. The 361-cell suite shows no output changes.
+- **Less memory.** The arena string intern table drops from `1<<20` to `1<<16` entries (and its parallel length table with it); interning remains a pure lookup hint and allocates duplicate strings safely when a table slot cannot be found.
+- **Smaller native size-mode binaries.** `-Os`/`-Oz` native, non-static builds use `-fuse-ld=lld -Wl,--icf=safe` when `ld.lld` is available, preserving address-significant function identity; systems without LLD are unaffected. Measured results are in `docs/benchmarks.html`.
+
 ## [2.4.8] - 2026-12-01
 
 ### Fixed

@@ -1464,6 +1464,19 @@ pub def CompilerDriver : class {
                                  "-Wl,--hash-style=gnu\n";
         link_flags_inline: string = "-no-pie -Wl,--gc-sections -Wl,--strip-all -Wl,--build-id=none -Wl,-O1 -Wl,--hash-style=gnu";
         tail_flags: string = " -pthread -lm -ldl";
+        // Smaller size-mode binaries: when LLD is installed, use it with
+        // safe identical-code folding. Not default at O2/O3/O4 because it
+        // costs link CPU; falls back silently when ld.lld is absent; cross
+        // targets and static musl are unaffected.
+        use_lld_icf: bool = is_native_tgt && !static_link &&
+                           (opt_level == "s" || opt_level == "z") &&
+                           this.exec_out("command -v ld.lld 2>/dev/null").bsize > 0;
+        if use_lld_icf {
+            // ICF=safe, not all: folding identical functions regardless of
+            // address significance could merge address-compared callbacks.
+            link_rsp_flags = link_rsp_flags + "-fuse-ld=lld\n-Wl,--icf=safe\n";
+            link_flags_inline = link_flags_inline + " -fuse-ld=lld -Wl,--icf=safe";
+        }
         if is_win {
             link_rsp_flags = "-mconsole\n" +
                              "-Wl,--gc-sections\n" +

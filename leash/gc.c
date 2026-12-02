@@ -583,7 +583,7 @@ static ARENA_TLS const char* arena_str_cache_end;
  * can safely share one allocation. The compiler root-copies millions of
  * short identifier/type strings; interning collapses them to a few
  * thousand unique buffers. */
-#define ARENA_INTERN_BITS 20
+#define ARENA_INTERN_BITS 16
 #define ARENA_INTERN_N (1u << ARENA_INTERN_BITS)
 /* ------------------------------------------------------------------
  * 32-bit handles and a compacting data stack (arena strings).
@@ -1840,7 +1840,26 @@ uint32_t leasharena_container_handle(void* p) {
 static uint64_t ar_null_container[8];
 void* leasharena_container_ref(void* p) {
     if (!p) return (void*)ar_null_container;
-    return leasharena_handle_require(leasharena_container_handle(p));
+    /* Hottest path: generated IR calls container_ref on every access.
+     * Validate the cached generation once and return the slot directly,
+     * instead of entering container_handle + ah_container_ptr + handle_
+     * require (three nested calls) for a cache hit. */
+    size_t slot = (((uintptr_t)p >> 5) ^ ((uintptr_t)p >> 13) ^
+                   ((uintptr_t)p >> 21)) & (AR_CONT_HANDLE_N - 1);
+    ar_cont_ent* ce = &ar_cont_cache[slot];
+    uint32_t h = ce->h;
+    if (ce->p == p && ce->epoch == ar_container_epoch &&
+        ce->depth <= leasharena_tls_ar.cp_len && h != AH_NULL &&
+        (h & AH_IDX_MASK) < ah_slot_count) {
+        arena_handle_slot* s = &ah_slots[h & AH_IDX_MASK];
+        if (s->used && s->kind == 1 && s->gen == (uint16_t)(h >> AH_GEN_SHIFT) && s->data == p)
+            return s->data;
+    }
+    /* Cache miss / invalidated generation: use the shared slow path.
+     * Retain the original final generation check + abort; do not trust
+     * container_handle alone to prove slot bounds after re-entry. */
+    h = leasharena_container_handle(p);
+    return h == AH_NULL ? NULL : leasharena_handle_require(h);
 }
 
 void* leasharena_handle_require(uint32_t h) {
