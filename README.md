@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/foksiny/leash/releases"><img src="https://img.shields.io/badge/version-2.4.10-8b5cf6?style=flat-square" alt="Version 2.4.10"></a>
+  <a href="https://github.com/foksiny/leash/releases"><img src="https://img.shields.io/badge/version-2.4.11-8b5cf6?style=flat-square" alt="Version 2.4.11"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-22c55e?style=flat-square" alt="MIT License"></a>
   <a href="docs/index.html"><img src="https://img.shields.io/badge/docs-full%20reference-22d3ee?style=flat-square" alt="Documentation"></a>
   <a href="https://github.com/foksiny/leash"><img src="https://img.shields.io/badge/compiler-self--hosted-f97316?style=flat-square" alt="Self-hosted"></a>
@@ -11,7 +11,7 @@
 
 # Leash Programming Language
 
-**Version 2.4.10** — a strongly typed, compiled language with deterministic memory, a self-hosted compiler, and a real standard library.
+**Version 2.4.11** — a strongly typed, compiled language with deterministic memory, a self-hosted compiler, and a real standard library.
 
 Leash compiles to native code through LLVM. It gives you an expressive, statically checked language with generics, operator overloading, structured error handling and first-class concurrency — while keeping the memory model explicit: the **scoped arena is the default layout**, with `--gc` available for the classic mark-and-sweep collector.
 

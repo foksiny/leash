@@ -5,7 +5,17 @@ All notable changes to the Leash compiler are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.4.11] - 2026-12-11
+
+### Added
+- **More lexer/parser safety checks and sharper messages.** A UTF-8 byte-order mark at the start of a source file is now reported as such (with a "save without a BOM" hint) instead of a generic unexpected-character error, and duplicate named arguments in a call (`f(a = 1, a = 2)`) are rejected. Unterminated string/character literals and block comments now name the missing delimiter and suggest a fix.
+
+### Changed
+- **Smaller, faster native O2 binaries.** Safe identical-code folding (`-fuse-ld=lld -Wl,--icf=safe`) now applies to every optimized native level, not just O3/O4/Os/Oz. On the benchmark tasks the O2 binaries shrink 15–25% (fib 27,024 → 20,880 B, struct_pack 63,912 → 58,104 B) and the shorter link is faster too; O3/O4 remain strictly smaller than O2.
+
+### Fixed
+- **`seed()` emitted invalid LLVM IR.** The builtin passed its `i32` argument directly to the `i64` runtime parameter, so clang rejected the module. The argument is now sign-extended to `i64` like `rand()`'s. `examples/rand.lsh` compiles and produces identical output on both backends.
+- **Docs: `int` is 32-bit.** The language guide no longer says `int` is "normally 64-bit"; it and the stdlib page now state that plain `int` is the signed 32-bit default (`int<32>`), with `int<64>` and wider widths available explicitly.
 
 ## [2.4.10] - 2026-12-02
 

@@ -130,16 +130,16 @@ class TestLexerStringLiterals(FrontendTestCase):
 
     def test_string_cannot_span_raw_newline(self):
         out = self._check('s := "abc\ndef";\n')
-        self.assertIn("Unterminated or malformed string", out)
+        self.assertIn("Unterminated string literal", out)
         self.assertIn(":1:5", out)
 
     def test_char_cannot_span_raw_newline(self):
         out = self._check("c := 'a\nb';\n")
-        self.assertIn("Unterminated or malformed character", out)
+        self.assertIn("Unterminated character literal", out)
 
     def test_unterminated_string_message_and_position(self):
         out = self._check('s := "abc')
-        self.assertIn("Unterminated or malformed string", out)
+        self.assertIn("Unterminated string literal", out)
         self.assertIn(":1:5", out)
 
     def test_unterminated_multiline_string_message(self):
@@ -149,7 +149,7 @@ class TestLexerStringLiterals(FrontendTestCase):
 
     def test_unterminated_char_message(self):
         out = self._check("c := 'a")
-        self.assertIn("Unterminated or malformed character", out)
+        self.assertIn("Unterminated character literal", out)
 
     def test_multiline_string_interpolates(self):
         out = self._run('fnc main() : void { show("""pre {1 + 2} post"""); }')

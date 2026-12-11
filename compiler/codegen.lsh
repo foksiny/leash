@@ -7978,7 +7978,7 @@ pub def CodeGen : class {
 
             // seed(n) / rand(min,max) / randf(min,max)
             if e.sval == "seed" {
-                sv: string = this.gen_expr(e.args.get(0));
+                sv: string = this.i32_to_rt_i64(e.args.get(0), this.gen_expr(e.args.get(0)));
                 this.emit("  call void @leash_sh_seed(i64 " + sv + ")");
                 return "0";
             }

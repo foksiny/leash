@@ -170,6 +170,19 @@ class TestConsoleInputBuiltins(_CompileRunBase):
         self.assertIn("1.500000", out)
         self.assertIn("2.500000", out)
 
+    def test_seed_emits_valid_ir_and_is_deterministic(self):
+        # seed() used to pass the i32 argument straight to the i64 runtime
+        # parameter, which clang rejected as invalid IR.
+        out = self._run_with_input(
+            'fnc main() : void {\n'
+            '  seed(10);\n'
+            '  a := rand(0, 100);\n'
+            '  seed(10);\n'
+            '  b := rand(0, 100);\n'
+            '  show(a == b);\n'
+            '}\n', "")
+        self.assertIn("true", out)
+
     def test_example_file(self):
         with tempfile.TemporaryDirectory() as td:
             exe = os.path.join(td, "moregets")

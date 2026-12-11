@@ -1389,6 +1389,7 @@ pub def Parser : class {
                 }
                 if !this.check(Tok.RPAREN) && !this.fatal { this.sep_fatal(")", "call argument list"); }
                 this.consume(Tok.RPAREN, "expected ')' after call arguments");
+                this.check_named_args(args);
                 if this.macros.isin(name) {
                     pm_def: MacroDef = this.macros[name];
                     if pm_def.body != null { return this.subst_macro(pm_def.body, pm_def.params, args); }
@@ -1530,6 +1531,7 @@ pub def Parser : class {
                 }
                 if !this.check(Tok.RPAREN) && !this.fatal { this.sep_fatal(")", "method call argument list"); }
                 this.consume(Tok.RPAREN, "expected ')' after method arguments");
+                this.check_named_args(args);
                 if left.kind == ExprKind.IDENT && this.import_aliases.isin(left.sval) {
                     return Expr.make_call(left.sval + "_" + mem_tok.val, args);
                 }
@@ -1573,6 +1575,7 @@ pub def Parser : class {
             }
             if !this.check(Tok.RPAREN) && !this.fatal { this.sep_fatal(")", "call argument list"); }
             this.consume(Tok.RPAREN, "expected ')' after call arguments");
+            this.check_named_args(args);
             if left.kind == ExprKind.IDENT && this.macros.isin(left.sval) {
                 m_def: MacroDef = this.macros[left.sval];
                 if m_def.body != null { return this.subst_macro(m_def.body, m_def.params, args); }
@@ -1588,6 +1591,21 @@ pub def Parser : class {
 
 
     // Call argument: allows `name = value` named arguments.
+    // A named argument may appear at most once per call: `f(a=1, a=2)`
+    // silently kept the last value before.
+    pub fnc check_named_args(args vec<Expr>) : void {
+        seen: hash<string, bool>;
+        at: Token = this.current();
+        foreach _, a in<vector> args {
+            if a != null && a.kind == ExprKind.BINOP && a.op == "=" && a.left != null && a.left.kind == ExprKind.IDENT {
+                if seen.isin(a.left.sval) {
+                    this.deferred_errors.pushb("Duplicate named argument '" + a.left.sval + "' in call at line " + tostring(at.line) + ".");
+                }
+                seen[a.left.sval] = true;
+            }
+        }
+    }
+
     pub fnc parse_call_arg() : Expr {
         if this.check(Tok.IDENT) && this.peek(1).kind == Tok.ASSIGN {
             aname: Token = this.current();

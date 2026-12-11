@@ -233,7 +233,7 @@ pub def Lexer : class {
                 if !bc_closed {
                     // python parity: unterminated block comments are a hard
                     // lexer error.
-                    this.fail("Unterminated block comment: missing '*/'.", bc_line, bc_col);
+                    this.fail("Unterminated block comment: missing '*/'. Close it, or use '//' for a single-line comment.", bc_line, bc_col);
                 }
             } else {
                 stop;
@@ -494,14 +494,14 @@ pub def Lexer : class {
             }
             if c == '\n' || c == '\0' {
                 // Raw newlines / EOF are python's MISMATCH cases.
-                this.fail("Unterminated or malformed string literal.", start_line, start_col);
+                this.fail("Unterminated string literal: add a closing '\"' before the end of the line, or use a triple-quoted string for multi-line text.", start_line, start_col);
                 return Token.make(Tok.STRING, val, start_line, start_col);
             }
             if c == '\\' {
                 val = val + this.advance();
                 esc: char = this.peek();
                 if esc == '\n' || esc == '\0' {
-                    this.fail("Unterminated or malformed string literal.", start_line, start_col);
+                    this.fail("Unterminated string literal: add a closing '\"' before the end of the line, or use a triple-quoted string for multi-line text.", start_line, start_col);
                     return Token.make(Tok.STRING, val, start_line, start_col);
                 }
                 val = val + this.advance();
@@ -611,14 +611,14 @@ pub def Lexer : class {
                 stop;
             }
             if c == '\n' || c == '\0' {
-                this.fail("Unterminated or malformed character literal.", start_line, start_col);
+                this.fail("Unterminated character literal: add a closing '\'' after the character.", start_line, start_col);
                 return Token.make(Tok.CHAR, raw, start_line, start_col);
             }
             if c == '\\' {
                 raw = raw + this.advance();
                 e: char = this.peek();
                 if e == '\n' || e == '\0' {
-                    this.fail("Unterminated or malformed character literal.", start_line, start_col);
+                    this.fail("Unterminated character literal: add a closing '\'' after the character.", start_line, start_col);
                     return Token.make(Tok.CHAR, raw, start_line, start_col);
                 }
                 raw = raw + this.advance();
@@ -654,6 +654,13 @@ pub def Lexer : class {
 
     pub fnc tokenize() : vec<Token> {
         tokens: vec<Token>;
+        // A UTF-8 BOM decodes as a non-token character and used to fail with
+        // a generic "unexpected character": name the real problem instead.
+        if this.src.bsize >= 3 && toint(int, this.src[0]) == 239 && toint(int, this.src[1]) == 187 && toint(int, this.src[2]) == 191 {
+            this.fail("File starts with a UTF-8 byte-order mark (BOM). Save the file as UTF-8 without a BOM and rebuild.", 1, 1);
+            tokens.pushb(Token.make(Tok.EOF, "", 1, 1));
+            return tokens;
+        }
 
         loop {
             this.skip_whitespace_and_comments();
@@ -854,7 +861,7 @@ pub def Lexer : class {
             else {
                 // python parity: an unexpected character is a hard lexer
                 // error (`Unexpected character: '#'`).
-                this.fail("Unexpected character: '" + c + "'", cur_line, cur_col);
+                this.fail("Unexpected character: '" + c + "' (not part of any Leash token). Check for a stray symbol, a smart quote, or a missing escape.", cur_line, cur_col);
             }
         }
 

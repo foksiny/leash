@@ -1472,7 +1472,7 @@ pub def CompilerDriver : class {
         // use safe identical-code folding. Not default at O2; falls back
         // silently when ld.lld is absent; cross targets and static are safe.
         use_lld_icf: bool = is_native_tgt && !static_link &&
-                           (opt_level == "3" || opt_level == "4" || opt_level == "s" || opt_level == "z") &&
+                           opt_level != "0" && opt_level != "1" &&
                            this.exec_out("command -v ld.lld 2>/dev/null").bsize > 0;
         if use_lld_icf {
             // ICF=safe, not all: folding identical functions regardless of
