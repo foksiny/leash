@@ -5,6 +5,21 @@ All notable changes to the Leash compiler are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.4.12] - 2026-12-12
+
+### Added
+- **Runtime fit checks for `scast()`.** Integer-to-integer narrowing (including signedness changes), float-to-int and string-to-int conversions now verify at runtime that the value fits the target type and abort with a descriptive message instead of silently wrapping or truncating. String targets materialize integers, floats, chars and bools; the checks are skipped inside `unsafe` functions, matching what the language guide already documented.
+
+### Fixed
+- **Lexical shadowing was miscompiled.** A block-local declaration reused the outer variable's stack slot, so an inner `x: string` overwrote an outer `x: int` (wrong value after the block, or a crash). Every declaration now owns its own slot and the outer binding is restored at block exit; declarations inside `switch` cases and initializers that read the outer binding (`z: int = z + 1`) are handled correctly too.
+- **Negative string indexing.** `s[-1]` now wraps from the end and is bounds-checked like arrays and slices instead of reading out of bounds.
+- **char-to-string stores.** Assigning a `char` to a string field or element (`t.s = s[i]`, struct/static fields, `p->field`, vec elements) now materializes a one-character string instead of emitting invalid IR.
+- **`exec(cmd, nil)` returned nothing.** Nil mode now captures and returns the command's output (still forwarding it to the terminal and keeping stdin attached), as documented; it previously ran the command and returned an empty string.
+- **Stray `stat:` error under `leash run`.** When the compiler is invoked through PATH, its mtime stamp is taken from the resolved executable instead of failing on a bare `argv[0]`.
+- **Stale IR cache after editing an imported module.** The warm IR cache key now includes a fingerprint of every `use`d module's source, so editing a module invalidates cached output even when the main file is unchanged.
+- **`for ...; i++` step.** A postfix increment in a for-loop step is parsed as an increment statement instead of an assignment from a void expression.
+- **Bare `x: T;` declarations.** When every field of `T` declares a default, the declaration now behaves like `x: T = T {};` and applies those defaults.
+
 ## [2.4.11] - 2026-12-11
 
 ### Added

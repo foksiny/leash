@@ -181,6 +181,7 @@ pub def Stmt : class {
     pub line: int;
     pub col: int;
     pub show_end: string;   // show(...)'s trailing text (python node.end)
+    pub slot: string;      // codegen: pre-allocated alloca for this declaration
 
     static pub fnc make_var_decl(name string, typ string, is_infer bool, is_imut bool, init Expr) : Stmt {
         s: Stmt = Stmt { kind: StmtKind.VAR_DECL, name: name, var_type: typ, is_infer: is_infer, is_imut: is_imut, op: "", target: null, value: init, cond: null, for_init: null, for_step: null, is_showb: false };

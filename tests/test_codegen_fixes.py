@@ -53,6 +53,29 @@ class _CompileRunBase(unittest.TestCase):
             return run.stdout
 
 
+    def _run_failure(self, source, timeout=300):
+        """Compile OK but the program must abort with a runtime error."""
+        with tempfile.TemporaryDirectory() as td:
+            src_path = os.path.join(td, "main.lsh")
+            exe = os.path.join(td, "prog")
+            with open(src_path, "w") as f:
+                f.write(source)
+            build = subprocess.run(
+                [BIN_LEASHC, "compile", src_path, "to", exe],
+                cwd=REPO_ROOT, capture_output=True, text=True, timeout=timeout,
+            )
+            self.assertEqual(
+                build.returncode, 0,
+                "compile failed:\n" + build.stdout + build.stderr,
+            )
+            run = subprocess.run(
+                [exe], cwd=REPO_ROOT, capture_output=True, text=True,
+                timeout=timeout,
+            )
+            self.assertNotEqual(run.returncode, 0, "expected a runtime abort")
+            return run.stdout + run.stderr
+
+
 class TestExecOutput(_CompileRunBase):
     def test_exec_wait_returns_all_lines(self):
         out = self._compile_and_run(
@@ -334,28 +357,6 @@ class TestPhase3bRegressions(_CompileRunBase):
             )
             return build.stdout + build.stderr
 
-    def _run_failure(self, source, timeout=300):
-        """Compile OK but the program must abort with a runtime error."""
-        with tempfile.TemporaryDirectory() as td:
-            src_path = os.path.join(td, "main.lsh")
-            exe = os.path.join(td, "prog")
-            with open(src_path, "w") as f:
-                f.write(source)
-            build = subprocess.run(
-                [BIN_LEASHC, "compile", src_path, "to", exe],
-                cwd=REPO_ROOT, capture_output=True, text=True, timeout=timeout,
-            )
-            self.assertEqual(
-                build.returncode, 0,
-                "compile failed:\n" + build.stdout + build.stderr,
-            )
-            run = subprocess.run(
-                [exe], cwd=REPO_ROOT, capture_output=True, text=True,
-                timeout=timeout,
-            )
-            self.assertNotEqual(run.returncode, 0, "expected a runtime abort")
-            return run.stdout + run.stderr
-
     def test_uint_widening_preserves_value(self):
         # H2: uint<32> -> int<64> used to sign-extend to -1294967296.
         out = self._compile_and_run(
@@ -633,6 +634,200 @@ class TestPhase4RuntimeRegressions(_CompileRunBase):
             '''fnc main() : void { show(exec("exit 7", "code")); }\n'''
         )
         self.assertIn("7", out)
+
+
+class TestStringIndexAndCheckedCasts(_CompileRunBase):
+    """Negative string indexing, char->string stores, scast fit checks."""
+
+    def test_negative_string_index_wraps(self):
+        out = self._compile_and_run(
+            'fnc main() : void {\n'
+            '    s: string = "hello";\n'
+            '    show(s[-1]);\n'
+            '    show(s[-5]);\n'
+            '    show(s[0]);\n'
+            '    show(s[-3]);\n'
+            '}\n'
+        )
+        self.assertEqual(out.split("\n")[:4], ["o", "h", "h", "l"])
+
+    def test_negative_string_index_out_of_bounds_aborts(self):
+        err = self._run_failure(
+            'fnc main() : void {\n'
+            '    s: string = "hi";\n'
+            '    show(s[-3]);\n'
+            '}\n'
+        )
+        self.assertIn("String index out of bounds", err)
+
+    def test_char_to_string_store_in_class_struct_and_vec(self):
+        out = self._compile_and_run(
+            'def T : class { pub s: string; }\n'
+            'def P : struct { pub s: string; }\n'
+            'fnc main() : void {\n'
+            '    src: string = "hello";\n'
+            '    t: T = T {};\n'
+            '    t.s = src[1];\n'
+            '    show(t.s, ":", t.s.size);\n'
+            '    p: P = P { s: "" };\n'
+            '    p.s = src[2];\n'
+            '    show(p.s, ":", p.s.size);\n'
+            '    v: vec<string> = {"a"};\n'
+            '    v[0] = src[3];\n'
+            '    show(v[0], ":", v[0].size);\n'
+            '}\n'
+        )
+        self.assertIn("e:1", out)
+        self.assertIn("l:1", out)
+        self.assertIn("l:1", out)
+
+    def test_scast_checked_conversions(self):
+        out = self._compile_and_run(
+            'fnc main() : void {\n'
+            '    show(scast(int, "42"));\n'
+            '    show(scast(char, 65));\n'
+            '    show(scast(int, 3.9));\n'
+            '    show(scast(string, 42));\n'
+            '    show(scast(uint, 5));\n'
+            '    show(scast(int<8>, -128));\n'
+            '}\n'
+        )
+        self.assertEqual(out.split("\n")[:6], ["42", "A", "3", "42", "5", "-128"])
+
+    def test_scast_out_of_range_aborts(self):
+        err = self._run_failure(
+            'fnc main() : void {\n'
+            '    n: int = 300;\n'
+            '    c: char = scast(char, n);\n'
+            '    show(c);\n'
+            '}\n'
+        )
+        self.assertIn("out of range", err)
+
+    def test_scast_negative_to_uint_aborts(self):
+        err = self._run_failure(
+            'fnc main() : void {\n'
+            '    u: uint = scast(uint, -1);\n'
+            '    show(u);\n'
+            '}\n'
+        )
+        self.assertIn("out of range", err)
+
+    def test_exec_nil_mode_captures_output(self):
+        out = self._compile_and_run(
+            'fnc main() : void {\n'
+            '    o: string = exec("echo hello", nil);\n'
+            '    show("O[", o, "]");\n'
+            '}\n'
+        )
+        self.assertIn("O[hello\n]", out)
+
+    def test_no_stat_noise_when_invoked_via_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            link = os.path.join(td, "leashc")
+            os.symlink(BIN_LEASHC, link)
+            src = os.path.join(td, "main.lsh")
+            exe = os.path.join(td, "prog.ll")
+            with open(src, "w") as f:
+                f.write('fnc main() : void { show(1); }\n')
+            env = dict(os.environ)
+            env["PATH"] = td + os.pathsep + env.get("PATH", "")
+            r = subprocess.run(
+                ["leashc", "compile", src, "--emit-llvm", "to", exe],
+                cwd=REPO_ROOT, env=env, capture_output=True, text=True,
+                timeout=300,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertNotIn("stat:", r.stderr)
+            self.assertNotIn("stat:", r.stdout)
+
+
+class TestLexicalShadowing(_CompileRunBase):
+    """A block-local declaration shadows the outer binding, then the
+    outer binding is visible again after the block."""
+
+    def test_same_name_same_type_restores_outer(self):
+        out = self._compile_and_run(
+            'fnc main() {\n'
+            '    x: int = 1;\n'
+            '    if true { x: int = 2; show(x); }\n'
+            '    show(x);\n'
+            '}\n'
+        )
+        self.assertEqual(out.split("\n")[:2], ["2", "1"])
+
+    def test_same_name_different_type(self):
+        out = self._compile_and_run(
+            'fnc main() {\n'
+            '    x: int = 1;\n'
+            '    if true { x: string = "inner"; show(x); }\n'
+            '    show(x);\n'
+            '}\n'
+        )
+        self.assertEqual(out.split("\n")[:2], ["inner", "1"])
+
+    def test_initializer_reads_outer_binding(self):
+        # The new name is in scope only after its initializer.
+        out = self._compile_and_run(
+            'fnc main() {\n'
+            '    z: int = 10;\n'
+            '    if true { z: int = z + 1; show(z); }\n'
+            '    show(z);\n'
+            '}\n'
+        )
+        self.assertEqual(out.split("\n")[:2], ["11", "10"])
+
+    def test_shadow_in_while_and_after_loop(self):
+        out = self._compile_and_run(
+            'fnc main() {\n'
+            '    w: int = 7;\n'
+            '    i: int = 0;\n'
+            '    while i < 2 {\n'
+            '        w: string = "iter" + tostring(i);\n'
+            '        show(w);\n'
+            '        i = i + 1;\n'
+            '    }\n'
+            '    show(w);\n'
+            '}\n'
+        )
+        self.assertEqual(out.split("\n")[:3], ["iter0", "iter1", "7"])
+
+    def test_parameter_shadow(self):
+        out = self._compile_and_run(
+            'fnc f(p: int) : int {\n'
+            '    if true { p: string = "p" + tostring(p); show(p); }\n'
+            '    return p;\n'
+            '}\n'
+            'fnc main() { show(f(3)); }\n'
+        )
+        self.assertEqual(out.split("\n")[:2], ["p3", "3"])
+
+    def test_method_local_shadow(self):
+        out = self._compile_and_run(
+            'def Box : class {\n'
+            '    pub n: int;\n'
+            '    pub fnc get() : int {\n'
+            '        n: int = 5;\n'
+            '        if n > 0 { n: string = "m" + tostring(n); show(n); }\n'
+            '        return n;\n'
+            '    }\n'
+            '}\n'
+            'fnc main() { b: Box = Box { n: 0 }; show(b.get()); }\n'
+        )
+        self.assertEqual(out.split("\n")[:2], ["m5", "5"])
+
+    def test_switch_case_locals(self):
+        # Declarations inside switch cases used to have no alloca at all.
+        out = self._compile_and_run(
+            'fnc main() {\n'
+            '    n: int = 1;\n'
+            '    switch n {\n'
+            '        case 1 { y: string = "case1"; show(y); }\n'
+            '        default { y: string = "def"; show(y); }\n'
+            '    }\n'
+            '}\n'
+        )
+        self.assertIn("case1", out)
 
 
 class TestFusionAtomics(_CompileRunBase):

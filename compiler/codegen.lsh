@@ -93,6 +93,12 @@ pub def CodeGen : class {
     pub loop_exit_stack: vec<string>;
     pub var_ptrs: hash<string, string>;
     pub var_types: hash<string, string>;
+    // Lexical shadowing: every declaration owns a distinct alloca, and
+    // these three parallel stacks remember what a name meant before an
+    // inner declaration rebound it, so block exit can restore it.
+    pub shadow_names: vec<string>;
+    pub shadow_prev: vec<string>;
+    pub shadow_prev_t: vec<string>;
     pub ar_alias_src: hash<string, string>;   // arena: var -> get()-source root for store skipping
     pub ar_decl_ready: hash<string, bool>;   // arena: vars whose declaration has been lowered
     pub ar_const_ints: hash<string, int>;     // arena: locals with a known int value
@@ -133,10 +139,16 @@ pub def CodeGen : class {
         empty_asn: hash<string, bool>;
         empty_fnesc: hash<string, hash<string, bool>>;
         empty_tcache2: hash<string, string>;
+        empty_shn: vec<string>;
+        empty_shp: vec<string>;
+        empty_shpt: vec<string>;
         cg: CodeGen = CodeGen {
             ar_te_entries: empty_te,
             ar_te_pool: empty_tep,
             ar_te_defined: empty_ted,
+            shadow_names: empty_shn,
+            shadow_prev: empty_shp,
+            shadow_prev_t: empty_shpt,
             out_file: null,
             body_file: null,
             body_path: "",
@@ -5127,6 +5139,84 @@ pub def CodeGen : class {
         return r;
     }
 
+    // Signedness of an integer leash type (bool and char are unsigned).
+    pub fnc int_type_signed(t string) : bool {
+        if t == "bool" || t == "char" || this.is_uint_type(t) { return false; }
+        if this.is_sized_int_type(t) && !this.sized_int_is_signed(t) { return false; }
+        return true;
+    }
+
+    // int -> int scast: prove the source value fits the destination's
+    // range before narrowing, so a lossy conversion aborts instead of
+    // silently wrapping. The comparison runs in i64; widths above 64
+    // bits keep the plain cast.
+    pub fnc emit_checked_int_cast(val string, from_t string, to_t string) : string {
+        from_lty: string = this.llvm_type(from_t);
+        to_lty: string = this.llvm_type(to_t);
+        if from_lty == to_lty && this.int_type_signed(from_t) == this.int_type_signed(to_t) { return val; }
+        fw: int = this.lty_width(from_lty);
+        tw: int = this.lty_width(to_lty);
+        if fw <= 0 { fw = 64; }
+        if tw <= 0 { tw = 64; }
+        if fw > 64 || tw > 64 {
+            r0: string = this.new_reg();
+            this.emit("  " + r0 + " = trunc " + from_lty + " " + val + " to " + to_lty);
+            return r0;
+        }
+        // Widen the source to i64 with its own signedness.
+        v64: string = val;
+        if fw < 64 {
+            v64 = this.new_reg();
+            if this.int_type_signed(from_t) {
+                this.emit("  " + v64 + " = sext " + from_lty + " " + val + " to i64");
+            } else {
+                this.emit("  " + v64 + " = zext " + from_lty + " " + val + " to i64");
+            }
+        }
+        in_range: string = "";
+        if this.int_type_signed(to_t) {
+            if tw < 64 {
+                one64: int<64> = 1;
+                half: int<64> = one64 << (tw - 1);
+                hi_c: string = tostring(half - 1);
+                lo_c: string = tostring(0 - half);
+                hi_ok: string = this.new_reg();
+                this.emit("  " + hi_ok + " = icmp sle i64 " + v64 + ", " + hi_c);
+                lo_ok: string = this.new_reg();
+                this.emit("  " + lo_ok + " = icmp sge i64 " + v64 + ", " + lo_c);
+                in_range = this.new_reg();
+                this.emit("  " + in_range + " = and i1 " + hi_ok + ", " + lo_ok);
+            }
+            // A signed 64-bit destination accepts every i64 source.
+        } else {
+            if tw >= 64 {
+                in_range = this.new_reg();
+                this.emit("  " + in_range + " = icmp sge i64 " + v64 + ", 0");
+            } else {
+                one64u: int<64> = 1;
+                hi_u: string = tostring((one64u << tw) - 1);
+                in_range = this.new_reg();
+                this.emit("  " + in_range + " = icmp ule i64 " + v64 + ", " + hi_u);
+            }
+        }
+        if in_range.bsize > 0 {
+            ok_l: string = this.new_label("sc_ok");
+            bad_l: string = this.new_label("sc_bad");
+            this.emit("  br i1 " + in_range + ", label %" + ok_l + ", label %" + bad_l);
+            this.emit(bad_l + ":");
+            msg: string = this.const_str_of("Runtime error: value out of range for scast to '" + to_t + "'.\n");
+            this.emit("  call i32 (i8*, ...) @printf(i8* " + msg + ")");
+            this.emit("  call void @exit(i64 1)");
+            this.emit("  unreachable");
+            this.emit(ok_l + ":");
+            this.current_block_terminated = false;
+        }
+        if to_lty == "i64" { return v64; }
+        r: string = this.new_reg();
+        this.emit("  " + r + " = trunc i64 " + v64 + " to " + to_lty);
+        return r;
+    }
+
     // Runtime guard for signed/unsigned division and remainder. The static
     // checker only folds constants; a dynamic zero divisor traps in LLVM and
     // MIN_VALUE / -1 is undefined for signed integers.
@@ -5704,6 +5794,15 @@ pub def CodeGen : class {
             return res3;
         }
         return val;
+    }
+
+    // Materialize a float value as a heap string (the runtime formats it
+    // with snprintf and fixes up the length prefix).
+    pub fnc emit_float_to_str(val string) : string {
+        r: string = this.new_reg();
+        this.emit("  " + r + " = call i8* @leash_float_to_str(double " + val + ")");
+        this.af_track(r);
+        return r;
     }
 
     // Complex type spellings (generics, function pointers, references)
@@ -6542,6 +6641,9 @@ pub def CodeGen : class {
             if e.sval == "typeof" { return "string"; }
             if e.sval == "sizeof" { return "int"; }
             if e.sval == "tounion" && e.args.size > 0 && e.args.get(0).kind == ExprKind.STRING { return e.args.get(0).sval; }
+            if e.sval == "scast" && e.args.size > 0 && e.args.get(0).kind == ExprKind.STRING {
+                return this.tc.resolve_type_alias(e.args.get(0).sval);
+            }
             if e.sval == "inttobytes" || e.sval == "floattobytes" { return "char[]"; }
             if e.sval == "bytestoint" { return "int"; }
             if e.sval == "bytestofloat" { return "float"; }
@@ -8093,14 +8195,52 @@ pub def CodeGen : class {
                 this.emit("  " + tu_lv + " = load " + tu_uty + ", " + tu_uty + "* " + tu_ptr);
                 return tu_lv;
             }
-            // scast(TargetType, value) -> checked-cast semantics; the fit
-            // check is skipped for now, so behave like a plain cast.
+            // scast(TargetType, value) -> checked-cast semantics: numeric
+            // conversions are range-checked at runtime (skipped inside
+            // unsafe functions), so a lossy conversion aborts instead of
+            // silently wrapping.
             if e.sval == "scast" && e.args.size == 2 {
                 sc_target: string = "";
                 if e.args.get(0).kind == ExprKind.STRING { sc_target = e.args.get(0).sval; }
                 also e.args.get(0).kind == ExprKind.IDENT { sc_target = e.args.get(0).sval; }
                 if sc_target.bsize > 0 {
-                    sc_ce: Expr = Expr.make_cast(sc_target, e.args.get(1));
+                    sc_to: string = this.tc.resolve_type_alias(sc_target);
+                    sc_arg: Expr = e.args.get(1);
+                    sc_from: string = this.get_expr_type(sc_arg);
+                    sc_tlty: string = this.llvm_type(sc_to);
+                    sc_flty: string = this.llvm_type(sc_from);
+                    if !this.cur_func_unsafe {
+                        if sc_from == "string" && this.is_int_lty(sc_tlty) {
+                            return this.emit_checked_int_parse(this.gen_expr(sc_arg), sc_to);
+                        }
+                        if this.is_float_lty(sc_flty) && this.is_int_lty(sc_tlty) {
+                            return this.emit_checked_float_to_int(this.gen_expr(sc_arg), sc_flty, sc_to);
+                        }
+                        if this.is_int_lty(sc_flty) && this.is_int_lty(sc_tlty) {
+                            return this.emit_checked_int_cast(this.gen_expr(sc_arg), sc_from, sc_to);
+                        }
+                    }
+                    if sc_to == "string" {
+                        if sc_from == "string" { return this.gen_expr(sc_arg); }
+                        if sc_from == "char" {
+                            return this.coerce_store_val(sc_arg, this.gen_expr(sc_arg), "i8*", "string");
+                        }
+                        if sc_from == "bool" {
+                            bv: string = this.gen_expr(sc_arg);
+                            tv: string = this.const_str_of("true");
+                            fv: string = this.const_str_of("false");
+                            br: string = this.new_reg();
+                            this.emit("  " + br + " = select i1 " + bv + ", i8* " + tv + ", i8* " + fv);
+                            return br;
+                        }
+                        if this.is_int_lty(sc_flty) {
+                            return this.concat_int_to_str(sc_arg, this.gen_expr(sc_arg), sc_from);
+                        }
+                        if this.is_float_lty(sc_flty) {
+                            return this.emit_float_to_str(this.gen_expr(sc_arg));
+                        }
+                    }
+                    sc_ce: Expr = Expr.make_cast(sc_target, sc_arg);
                     return this.gen_expr(sc_ce);
                 }
             }
@@ -9993,6 +10133,10 @@ pub def CodeGen : class {
 
             if arr_t == "string" {
                 idx_val = this.i32_to_rt_i64(e.right, idx_val);
+                sidx_len_r: string = this.new_reg();
+                this.emit("  " + sidx_len_r + " = call i64 @strlen(i8* " + arr_val + ")");
+                idx_val = this.wrap_negative_index(idx_val, sidx_len_r);
+                idx_val = this.slice_check_index(idx_val, sidx_len_r, "Runtime error: String index out of bounds.\n");
                 gep_r: string = this.new_reg();
                 this.emit("  " + gep_r + " = getelementptr inbounds i8, i8* " + arr_val + ", i64 " + idx_val);
                 load_r: string = this.new_reg();
@@ -10591,10 +10735,8 @@ pub def CodeGen : class {
                 vtyp = this.get_expr_type(s.value);
             }
             lty: string = this.llvm_type(vtyp);
-            ptr: string = "%" + s.name + ".ptr";
-            this.var_ptrs.push(s.name, ptr);
-            this.var_types.push(s.name, vtyp);
-            this.ar_decl_ready.push(s.name, true);
+            ptr: string = s.slot;
+            if ptr.bsize == 0 { ptr = "%" + s.name + ".ptr"; }
             // Track plain-int locals initialized with a literal: the arena
             // trip-count analysis folds them into exact buffer sizes. A
             // name that is already tracked is a shadowing declaration:
@@ -10650,6 +10792,7 @@ pub def CodeGen : class {
                                 slp_vd: string = this.new_reg();
                                 this.emit("  " + slp_vd + " = getelementptr inbounds " + sl_vd + ", " + sl_vd + "* " + ep_vd + ", i64 " + ci_vd);
                                 val: string = this.clone_struct_val(slp_vd, this.strip_ref(vtyp));
+                                this.bind_local(s.name, ptr, vtyp);
                                 this.emit("  store " + lty + " " + val + ", " + lty + "* " + ptr);
                                 fused_vd = true;
                             }
@@ -10658,6 +10801,7 @@ pub def CodeGen : class {
                 }
                 if !fused_vd {
                 val: string = this.gen_expr(s.value);
+                this.bind_local(s.name, ptr, vtyp);
                 rhs_t: string = this.get_expr_type(s.value);
                 if this.tc.unions.isin(vtyp) {
                     this.union_auto_store(ptr, vtyp, val, rhs_t);
@@ -10688,6 +10832,7 @@ pub def CodeGen : class {
                 }
                 }
             } else {
+                this.bind_local(s.name, ptr, vtyp);
                 // Default-initialize union, vec and hash types
                 if this.tc.unions.isin(vtyp) {
                     this.emit("  store " + lty + " zeroinitializer, " + lty + "* " + ptr);
@@ -11285,6 +11430,7 @@ pub def CodeGen : class {
                         this.emit("  " + pp_gep + " = getelementptr inbounds %struct." + pp_base + ", %struct." + pp_base + "* " + pp_ptr + ", i32 0, i32 " + tostring(pp_fidx));
                         pp_lty: string = this.llvm_type(pp_ftyp);
                         if s.op == "=" {
+                            val = this.coerce_store_val(s.value, val, pp_lty, pp_ftyp);
                             val = this.maybe_clone_value(val, pp_ftyp);
                             this.emit("  store " + pp_lty + " " + val + ", " + pp_lty + "* " + pp_gep);
                         } also this.is_compound_op(s.op) {
@@ -11301,6 +11447,7 @@ pub def CodeGen : class {
                         this.emit("  " + pp_gep2 + " = getelementptr inbounds %class." + pp_base + ", %class." + pp_base + "* " + pp_ptr + ", i32 0, i32 " + tostring(pp_fidx + 1));
                         pp_lty2: string = this.llvm_type(pp_ftyp);
                         if s.op == "=" {
+                            val = this.coerce_store_val(s.value, val, pp_lty2, pp_ftyp);
                             val = this.maybe_clone_value(val, pp_ftyp);
                             this.emit("  store " + pp_lty2 + " " + val + ", " + pp_lty2 + "* " + pp_gep2);
                         } also this.is_compound_op(s.op) {
@@ -11336,6 +11483,7 @@ pub def CodeGen : class {
                     sf_lty: string = this.llvm_type(sf_t);
                     sf_ptr: string = "@" + sf_global;
                     if s.op == "=" {
+                        val = this.coerce_store_val(s.value, val, sf_lty, sf_t);
                         store_sf: bool = true;
                         if this.arena {
                             stored_sf: string = this.ar_emit_outer_store(sf_ptr, val, sf_t, sf_lty, "");
@@ -11372,6 +11520,7 @@ pub def CodeGen : class {
                             // would be reclaimed when this frame pops, so
                             // root-store the value. A local struct dies
                             // with the frame and needs no copy.
+                            val = this.coerce_store_val(s.value, val, lftyp, ftyp);
                             store_m: bool = true;
                             if this.arena && this.ar_is_outer_var(this.ar_expr_root(s.target)) {
                                 src_m: string = "";
@@ -11405,6 +11554,7 @@ pub def CodeGen : class {
                             // a frame-local heap value must be root-copied
                             // before the store. Rooting every store would
                             // leak, so only outer roots are promoted.
+                            val = this.coerce_store_val(s.value, val, lftyp, ftyp);
                             store_c: bool = true;
                             if this.arena && this.ar_is_outer_var(this.ar_expr_root(s.target)) {
                                 src_c: string = "";
@@ -11577,7 +11727,9 @@ pub def CodeGen : class {
                     this.emit("  br label %" + sw_case_done);
                     this.emit(sw_body_lbl + ":");
                     this.current_block_terminated = false;
+                    sw_sh: int = this.shadow_mark();
                     foreach _, sw_bst in<vector> sw_cst.body { this.gen_statement(sw_bst); }
+                    this.shadow_restore(sw_sh);
                     if !this.current_block_terminated {
                         this.emit("  br label %" + sw_end);
                         this.current_block_terminated = true;
@@ -11587,7 +11739,9 @@ pub def CodeGen : class {
                 }
                 sw_ci = sw_ci + 1;
             }
+            sw_dsh: int = this.shadow_mark();
             foreach _, sw_dst in<vector> s.default_block { this.gen_statement(sw_dst); }
+            this.shadow_restore(sw_dsh);
             if !this.current_block_terminated {
                 this.emit("  br label %" + sw_end);
             }
@@ -11614,7 +11768,7 @@ pub def CodeGen : class {
                     }
                     dmi: int = this.defer_stack.size - 1;
                     while dmi >= 0 {
-                        this.gen_statement(this.defer_stack.get(dmi));
+                        this.gen_defer(this.defer_stack.get(dmi));
                         dmi = dmi - 1;
                     }
                     if this.arena {
@@ -11646,7 +11800,7 @@ pub def CodeGen : class {
                             // plain ret void (no operand)
                             dvi2: int = this.defer_stack.size - 1;
                             while dvi2 >= 0 {
-                                this.gen_statement(this.defer_stack.get(dvi2));
+                                this.gen_defer(this.defer_stack.get(dvi2));
                                 dvi2 = dvi2 - 1;
                             }
                             if this.arena {
@@ -11666,7 +11820,7 @@ pub def CodeGen : class {
                     }
                     di: int = this.defer_stack.size - 1;
                     while di >= 0 {
-                        this.gen_statement(this.defer_stack.get(di));
+                        this.gen_defer(this.defer_stack.get(di));
                         di = di - 1;
                     }
                     if this.arena {
@@ -11705,7 +11859,7 @@ pub def CodeGen : class {
             } else {
                 dvi: int = this.defer_stack.size - 1;
                 while dvi >= 0 {
-                    this.gen_statement(this.defer_stack.get(dvi));
+                    this.gen_defer(this.defer_stack.get(dvi));
                     dvi = dvi - 1;
                 }
                 if this.arena {
@@ -11901,7 +12055,9 @@ pub def CodeGen : class {
             this.emit(l_then + ":");
             this.current_block_terminated = false;
             this.ar_alias_clear();
+            sh_mark: int = this.shadow_mark();
             foreach _, st in<vector> s.then_block { this.gen_statement(st); }
+            this.shadow_restore(sh_mark);
             if !this.current_block_terminated {
                 this.emit("  br label %" + l_merge);
             }
@@ -11911,7 +12067,9 @@ pub def CodeGen : class {
                 this.emit(l_else + ":");
                 this.current_block_terminated = false;
                 this.ar_alias_clear();
+                sh_mark2: int = this.shadow_mark();
                 foreach _, se in<vector> s.else_block { this.gen_statement(se); }
+                this.shadow_restore(sh_mark2);
                 if !this.current_block_terminated {
                     this.emit("  br label %" + l_merge);
                 }
@@ -11943,7 +12101,9 @@ pub def CodeGen : class {
 
             this.emit(l_body + ":");
             this.current_block_terminated = false;
+            sh_mark_w: int = this.shadow_mark();
             foreach _, sb in<vector> s.body { this.gen_statement(sb); }
+            this.shadow_restore(sh_mark_w);
             if !this.current_block_terminated {
                 this.ar_loop_reset(ar_slot);
                 this.emit("  br label %" + l_head + this.ar_loop_meta());
@@ -11976,6 +12136,7 @@ pub def CodeGen : class {
         if s.kind == StmtKind.FOR {
             this.ar_for_pushb_reserve(s);
             this.ar_for_hash_reserve(s);
+            sh_mark_f: int = this.shadow_mark();
             if s.for_init != null { this.gen_statement(s.for_init); }
             l_head: string = this.new_label("b_for_head");
             l_body: string = this.new_label("b_for_body");
@@ -12022,6 +12183,7 @@ pub def CodeGen : class {
                 this.emit("  " + hv4 + " = load i64, i64* " + ar_slot2 + ", align 8");
                 this.emit("  call void @leasharena_loop_exit(i64 " + hv4 + ")");
             }
+            this.shadow_restore(sh_mark_f);
             this.current_block_terminated = false;
             return;
         }
@@ -12041,7 +12203,9 @@ pub def CodeGen : class {
             this.loop_head_stack.pushb(l_head);
             this.loop_exit_stack.pushb(l_exit);
 
+            sh_mark_l: int = this.shadow_mark();
             foreach _, sb in<vector> s.body { this.gen_statement(sb); }
+            this.shadow_restore(sh_mark_l);
             if !this.current_block_terminated {
                 this.ar_loop_reset(ar_slot3);
                 this.emit("  br label %" + l_head + this.ar_loop_meta());
@@ -12317,6 +12481,7 @@ pub def CodeGen : class {
             this.emit("  %" + s.name + ".ptr = alloca i8*, align 8");
             this.emit_local_slot("%" + s.name + ".ptr");
             this.emit("  %" + s.var_type + ".ptr = alloca " + this.llvm_type(ftypes.get(0)) + ", align 8");
+            fs_sh: int = this.shadow_mark();
             while fio < fnames.size {
                 name_decl: Stmt = Stmt.make_var_decl(s.name, "string", false, false, Expr.make_string(fnames.get(fio)));
                 this.gen_statement(name_decl);
@@ -12325,6 +12490,7 @@ pub def CodeGen : class {
                 foreach _, bst in<vector> s.body { this.gen_statement(bst); }
                 fio = fio + 1;
             }
+            this.shadow_restore(fs_sh);
             return;
         }
 
@@ -12336,6 +12502,7 @@ pub def CodeGen : class {
         }
 
         if s.kind == StmtKind.WORKS {
+            wk_sh: int = this.shadow_mark();
             if this.tc.works_error.bsize > 0 {
                 // run the otherwise handler with the captured message
                 this.emit("  %" + s.name + ".ptr = alloca i8*, align 8");
@@ -12347,6 +12514,7 @@ pub def CodeGen : class {
             } else {
                 foreach _, wsb in<vector> s.body { this.gen_statement(wsb); }
             }
+            this.shadow_restore(wk_sh);
             return;
         }
 
@@ -12372,9 +12540,67 @@ pub def CodeGen : class {
         }
 
         if s.kind == StmtKind.BLOCK {
+            bl_sh: int = this.shadow_mark();
             foreach _, st in<vector> s.body { this.gen_statement(st); }
+            this.shadow_restore(bl_sh);
             return;
         }
+    }
+
+    // ---- lexical shadowing -------------------------------------------
+    // A block-local declaration may reuse an outer name. Every
+    // declaration owns a distinct alloca (assigned in the prologue), so
+    // these helpers remember what the name meant before the inner
+    // declaration rebound it, and block exit restores it.
+
+    pub fnc shadow_mark() : int {
+        return this.shadow_names.size;
+    }
+
+    pub fnc shadow_push(nm string) : void {
+        prev: string = "";
+        if this.var_ptrs.isin(nm) { prev = this.var_ptrs[nm]; }
+        prev_t: string = "";
+        if this.var_types.isin(nm) { prev_t = this.var_types[nm]; }
+        this.shadow_names.pushb(nm);
+        this.shadow_prev.pushb(prev);
+        this.shadow_prev_t.pushb(prev_t);
+    }
+
+    pub fnc shadow_restore(mark int) : void {
+        while this.shadow_names.size > mark {
+            nm: string = this.shadow_names.popb();
+            prev: string = this.shadow_prev.popb();
+            prev_t: string = this.shadow_prev_t.popb();
+            if prev.bsize > 0 {
+                this.var_ptrs.push(nm, prev);
+            } else {
+                this.var_ptrs.delete(nm);
+            }
+            if prev_t.bsize > 0 {
+                this.var_types.push(nm, prev_t);
+            } else {
+                this.var_types.delete(nm);
+            }
+        }
+    }
+
+    // Register a declaration's binding. Called after its initializer has
+    // been generated: like C and Python, the new name is in scope only
+    // after its own initializer, so `x: int = x + 1` reads the outer x.
+    pub fnc bind_local(nm string, ptr string, typ string) : void {
+        this.shadow_push(nm);
+        this.var_ptrs.push(nm, ptr);
+        this.var_types.push(nm, typ);
+        this.ar_decl_ready.push(nm, true);
+    }
+
+    // Defer bodies run at scope exit and may be generated at several exit
+    // points; each generation is its own scope.
+    pub fnc gen_defer(ds Stmt) : void {
+        dm: int = this.shadow_mark();
+        this.gen_statement(ds);
+        this.shadow_restore(dm);
     }
 
     pub fnc collect_local_vars(stmts vec<Stmt>, param_names vec<string>) : vec<Stmt> {
@@ -12396,30 +12622,31 @@ pub def CodeGen : class {
                 subh: vec<Stmt> = this.collect_local_vars(s.else_block, param_names);
                 foreach _, sb in<vector> subh { res.pushb(sb); }
             } also s.kind == StmtKind.FOREACH_STRUCT {
-                // loop vars are emitted inline at codegen; nothing to collect
+                // loop vars are emitted inline at codegen; the body may
+                // still declare its own.
+                subf: vec<Stmt> = this.collect_local_vars(s.body, param_names);
+                foreach _, sfb in<vector> subf { res.pushb(sfb); }
             } also s.kind == StmtKind.FOR {
                 if s.for_init != null && s.for_init.kind == StmtKind.VAR_DECL {
                     res.pushb(s.for_init);
                 }
                 sub: vec<Stmt> = this.collect_local_vars(s.body, param_names);
                 foreach _, sb in<vector> sub { res.pushb(sb); }
+            } also s.kind == StmtKind.SWITCH {
+                foreach _, cs in<vector> s.switch_cases {
+                    subc: vec<Stmt> = this.collect_local_vars(cs.body, param_names);
+                    foreach _, scb in<vector> subc { res.pushb(scb); }
+                }
+                subd: vec<Stmt> = this.collect_local_vars(s.default_block, param_names);
+                foreach _, sdb in<vector> subd { res.pushb(sdb); }
+            } also s.kind == StmtKind.DEFER {
+                subdf: vec<Stmt> = this.collect_local_vars(s.body, param_names);
+                foreach _, sdfb in<vector> subdf { res.pushb(sdfb); }
             }
         }
-        // Deduplicate by variable name (same-scope shadowed decls reuse slot)
-        deduped: vec<Stmt>;
-        seen: hash<string, bool>;
-        is_param: bool;
-        foreach _, s in<vector> res {
-            is_param = false;
-            foreach _, pn in<vector> param_names {
-                if pn == s.name { is_param = true; }
-            }
-            if !is_param && !seen.isin(s.name) {
-                seen.push(s.name, true);
-                deduped.pushb(s);
-            }
-        }
-        return deduped;
+        // Every occurrence is kept: same-name declarations in nested
+        // scopes each get their own slot (shadowing).
+        return res;
     }
 
     pub fnc is_lambda_name(n string) : bool {
@@ -12708,23 +12935,37 @@ pub def CodeGen : class {
             }
         }
 
-        // Pre-allocate all local variables in entry block (mem2reg requirement)
+        // Pre-allocate all local variables in entry block (mem2reg
+        // requirement). Same-name declarations in nested scopes shadow
+        // each other, so every occurrence gets its own slot: the first is
+        // `%x.ptr`, later ones `%x.1.ptr`, `%x.2.ptr`, ...
         local_param_names: vec<string>;
         if has_this { local_param_names.pushb("this"); }
         foreach _, p in<vector> f.params {
             local_param_names.pushb(p.name);
         }
         locals: vec<Stmt> = this.collect_local_vars(f.body, local_param_names);
+        slot_seen: hash<string, int>;
+        foreach _, pn0 in<vector> local_param_names { slot_seen.push(pn0, 0); }
         foreach _, loc in<vector> locals {
             loc_t: string = loc.var_type;
             if loc_t.bsize == 0 && loc.value != null {
                 loc_t = this.get_expr_type(loc.value);
             }
             lty: string = this.llvm_type(loc_t);
+            cnt: int = 0;
+            if slot_seen.isin(loc.name) { cnt = slot_seen[loc.name] + 1; }
+            slot_seen.push(loc.name, cnt);
             ptr: string = "%" + loc.name + ".ptr";
+            if cnt > 0 { ptr = "%" + loc.name + "." + tostring(cnt) + ".ptr"; }
+            loc.slot = ptr;
             this.emit_named_slot(ptr, loc.name, lty);
-            this.var_ptrs.push(loc.name, ptr);
-            this.var_types.push(loc.name, loc_t);
+            // Keep the outermost binding for the pre-generation state;
+            // gen_statement rebinds (and restores) per declaration.
+            if !this.var_ptrs.isin(loc.name) {
+                this.var_ptrs.push(loc.name, ptr);
+                this.var_types.push(loc.name, loc_t);
+            }
         }
 
         // Arena: names declared in a loop body but read after the loop
@@ -12733,15 +12974,17 @@ pub def CodeGen : class {
         this.ar_collect_escapes(f.body);
 
         // Generate statements
+        body_sh: int = this.shadow_mark();
         foreach _, s in<vector> f.body {
             this.gen_statement(s);
         }
+        this.shadow_restore(body_sh);
 
         // If block is not terminated, emit default return
         if !this.current_block_terminated {
             dti: int = this.defer_stack.size - 1;
             while dti >= 0 {
-                this.gen_statement(this.defer_stack.get(dti));
+                this.gen_defer(this.defer_stack.get(dti));
                 dti = dti - 1;
             }
             if this.arena {
@@ -13169,16 +13412,25 @@ pub def CodeGen : class {
                     method_param_names.pushb(p.name);
                 }
                 locals: vec<Stmt> = this.collect_local_vars(m.body, method_param_names);
+                mslot_seen: hash<string, int>;
+                foreach _, mpn0 in<vector> method_param_names { mslot_seen.push(mpn0, 0); }
                 foreach _, loc in<vector> locals {
                     mloc_t: string = loc.var_type;
                     if mloc_t.bsize == 0 && loc.value != null {
                         mloc_t = this.get_expr_type(loc.value);
                     }
                     lty: string = this.llvm_type(mloc_t);
+                    mcnt: int = 0;
+                    if mslot_seen.isin(loc.name) { mcnt = mslot_seen[loc.name] + 1; }
+                    mslot_seen.push(loc.name, mcnt);
                     ptr: string = "%" + loc.name + ".ptr";
+                    if mcnt > 0 { ptr = "%" + loc.name + "." + tostring(mcnt) + ".ptr"; }
+                    loc.slot = ptr;
                     this.emit_named_slot(ptr, loc.name, lty);
-                    this.var_ptrs.push(loc.name, ptr);
-                    this.var_types.push(loc.name, mloc_t);
+                    if !this.var_ptrs.isin(loc.name) {
+                        this.var_ptrs.push(loc.name, ptr);
+                        this.var_types.push(loc.name, mloc_t);
+                    }
                 }
 
                 // Arena: names declared in a loop body but read after the
@@ -13188,14 +13440,16 @@ pub def CodeGen : class {
                 this.ar_collect_escapes(m.body);
 
                 // Generate body
+                mbody_sh: int = this.shadow_mark();
                 foreach _, st in<vector> m.body {
                     this.gen_statement(st);
                 }
+                this.shadow_restore(mbody_sh);
 
                 if !this.current_block_terminated {
                     mdti: int = this.defer_stack.size - 1;
                     while mdti >= 0 {
-                        this.gen_statement(this.defer_stack.get(mdti));
+                        this.gen_defer(this.defer_stack.get(mdti));
                         mdti = mdti - 1;
                     }
                     if this.arena {

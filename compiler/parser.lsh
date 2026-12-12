@@ -1976,7 +1976,14 @@ pub def Parser : class {
                     val = Expr.make_binop(op, target, val);
                     op = "=";
                 }
-                step = Stmt.make_assign(target, op, val);
+                if val == null && target != null && target.kind == ExprKind.UNARY &&
+                   (target.op == "++" || target.op == "--" || target.op == "++p" || target.op == "--p") {
+                    // `for ...; i++ {`: the postfix form is an increment
+                    // statement, not an assignment from a void expression.
+                    step = Stmt.make_assign(target.left, target.op == "++" || target.op == "++p" ? "++" : "--", Expr.make_int(1));
+                } else {
+                    step = Stmt.make_assign(target, op, val);
+                }
             }
             body: vec<Stmt> = this.parse_block();
             return Stmt.make_for(init, cond, step, body);

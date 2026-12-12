@@ -222,6 +222,7 @@ pub def CompilerDriver : class {
     pub deferred_parse_errors: vec<string>;  // parser diagnostics surfaced as typecheck errors (M5)
     pub emit_arena_only: bool;   // emit arena IR but link the GC runtime (self-host bridge)
     pub private_tmp: string;     // lazily created 0700 temp dir for intermediate files
+    pub imports_fingerprint: int; // running hash of every imported module's source
 
     static pub fnc make() : CompilerDriver {
         return CompilerDriver {};
@@ -447,6 +448,10 @@ pub def CompilerDriver : class {
             this.loaded_modules.push(mod_file, true);
 
             mod_code: string = this.read_file_string(mod_file);
+            // Imported module sources are part of the IR cache key: the
+            // cache is keyed on the main file's text, so without this an
+            // edit to a `use`d module would silently reuse stale IR.
+            this.imports_fingerprint = this.fnv_str(tostring(this.imports_fingerprint) + "|" + mod_file + "|" + mod_code);
             mod_lex: Lexer = Lexer.make(mod_code);
             mod_toks: vec<Token> = mod_lex.tokenize();
             if mod_lex.errs > 0 {
@@ -879,6 +884,25 @@ pub def CompilerDriver : class {
         return trimmed;
     }
 
+    // mtime of this compiler binary, used in the IR cache key. argv[0]
+    // may be a bare name found through PATH, and `stat` on it would fail
+    // with a stray error line under `leash run`, so resolve it first.
+    // An unresolvable path keys the cache on "0" instead of erroring.
+    pub fnc self_stamp() : string {
+        p: string = this.self_path;
+        has_sl: bool = false;
+        i: int = 0;
+        while i < p.bsize {
+            if p[i] == '/' || p[i] == '\\' { has_sl = true; stop; }
+            i = i + 1;
+        }
+        if p.bsize > 0 && !has_sl { p = Path.resolve_exe(p); }
+        if p.bsize == 0 { return "0"; }
+        st: string = this.exec_out("stat -c '%Y' " + Path.shq(p) + " 2>/dev/null");
+        if st.bsize == 0 { return "0"; }
+        return st;
+    }
+
     // Validate cross-execution of a built binary (Python parity): wine for
     // win64 off-Windows, qemu-aarch64 for ARM64 off-ARM, hard error for
     // macOS. Returns the validated prefix, or "" on failure after printing.
@@ -1126,13 +1150,14 @@ pub def CompilerDriver : class {
         cache_meta: string = "";
         cache_hit: bool = false;
         if cache_ok {
-            stamp: string = this.exec_out("stat -c '%Y' " + Path.shq(this.self_path));
+            stamp: string = this.self_stamp();
             flags_key: string = input_file + "|" + opt_level + "|" + (arena ? "arena" : "gc") + "|" +
                                 target_name + "|" + output_type + "|" +
                                 (debug_instrument ? "dbg" : "") + "|" +
                                 (no_gc ? "nogc" : "") + "|" + (autofree ? "autofree" : "") +
                                 "|" + (this.emit_arena_only ? "bridge" : "") +
-                                "|" + (cg.is_lib ? "lib" : "") + "|" + stamp;
+                                "|" + (cg.is_lib ? "lib" : "") + "|" + stamp +
+                                "|mods:" + tostring(this.imports_fingerprint);
             cache_key = tostring(this.fnv_str(source)) + "_" + tostring(source.bsize) +
                         "_" + tostring(this.fnv_str(flags_key));
             exec("mkdir -p " + Path.shq(cache_dir), nil);

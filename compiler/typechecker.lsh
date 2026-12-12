@@ -3287,6 +3287,14 @@ pub def TypeChecker : class {
             if s.is_infer || var_t.bsize == 0 {
                 var_t = this.infer_expr(s.value);
                 s.var_type = var_t;
+            } also s.value == null && this.structs.isin(var_t) && this.struct_all_defaults(var_t) {
+                // A bare `x: T;` must mean the same thing as `x: T = T {};`
+                // so declared field defaults apply instead of leaving
+                // string fields nil. Synthesize the empty literal.
+                empty_fn: vec<string>;
+                empty_fv: vec<Expr>;
+                s.value = Expr.make_struct_init(var_t, empty_fn, empty_fv);
+                this.infer_expr(s.value);
             } also s.value != null {
                 gc_base: string = this.generic_class_base(var_t);
                 if gc_base.bsize > 0 {
@@ -3893,6 +3901,17 @@ pub def TypeChecker : class {
             return this.substitute_type_params(this.str_slice(t, 0, t.bsize - 2), tmap) + "[]";
         }
         return t;
+    }
+
+    // True when every field of the struct declares a default, so `x: T;`
+    // can be treated exactly like `x: T = T {};` without tripping the
+    // missing-field check.
+    pub fnc struct_all_defaults(name string) : bool {
+        if !this.structs.isin(name) { return false; }
+        si: StructInfo = this.structs[name];
+        if si.field_names.size == 0 { return false; }
+        foreach _, has_def in<vector> si.field_defaults { if !has_def { return false; } }
+        return true;
     }
 
     pub fnc mangle_generic(base string, targs vec<string>) : string {

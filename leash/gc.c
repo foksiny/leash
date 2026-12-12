@@ -11035,7 +11035,27 @@ int64_t leash_sh_file_replace(void* fp, const char* oldstr, const char* newstr, 
 
 char* leash_sh_exec(const char* cmd, const char* mode) {
     if (!cmd) return leash_empty_heap_str();
-    if (mode && strcmp(mode, "silent") == 0) {
+    if (!mode) {
+        /* nil mode: capture the output like "wait", but keep it visible
+         * on the terminal (commands are often used for their side
+         * effects) and leave stdin connected. */
+        FILE* fp = popen(cmd, "r");
+        if (!fp) return leash_empty_heap_str();
+        size_t cap = 8192, len = 0;
+        char* buf = (char*)leash_gc_alloc_string_cap(cap, cap);
+        size_t n;
+        while ((n = fread(buf + len, 1, cap - len - 1, fp)) > 0) {
+            fwrite(buf + len, 1, n, stdout);
+            len += n;
+            if (cap - len < 2) break;
+        }
+        fflush(stdout);
+        buf[len] = '\0';
+        LEASH_STR_SET_PREFIX(buf, len);
+        pclose(fp);
+        return buf;
+    }
+    if (strcmp(mode, "silent") == 0) {
         /* capture but do not forward to stdout */
         FILE* fp = popen(cmd, "r");
         if (!fp) return leash_empty_heap_str();
