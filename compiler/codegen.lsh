@@ -276,17 +276,79 @@ pub def CodeGen : class {
         return false;
     }
 
+    // A decimal literal whose exact value does not fit i64: its raw text is
+    // kept in sval, but any operation at i64 width would silently truncate
+    // it. Give it the smallest documented sized-int type that holds it, so
+    // arithmetic, stores and printing all run at a width where the text is
+    // exact. (The compiler supports int<1>..int<512>.)
+    pub fnc wide_lit_type(e Expr) : string {
+        if e == null || e.kind != ExprKind.INT { return ""; }
+        if e.sval.bsize == 0 || !this.is_plain_decimal_lit(e.sval) { return ""; }
+        sv: string = e.sval;
+        si0: int = 0;
+        while si0 < sv.bsize && sv[si0] == '0' { si0 = si0 + 1; }
+        nd: int = sv.bsize - si0;
+        if nd < 19 { return ""; }
+        if nd == 19 {
+            // 19 digits may still exceed i64 max: compare as text.
+            i64max: string = "9223372036854775807";
+            tail: string = "";
+            ti: int = si0;
+            while ti < sv.bsize { tail = tail + sv[ti]; ti = ti + 1; }
+            if tail <= i64max { return ""; }
+        }
+        if nd <= 38 { return "int<128>"; }
+        if nd <= 77 { return "int<256>"; }
+        return "int<512>";
+    }
+
+    // Is this a sized integer type wider than 64 bits? (The `int<64>`
+    // python-widening rules must not pull such an operand back down.)
+    pub fnc is_wide_int_type(t string) : bool {
+        if !this.is_sized_int_type(t) { return false; }
+        return this.sized_int_width(t) > 64;
+    }
+
     // Widen a 32-bit int register for a 64-bit runtime slot. Wide decimal
     // literals are already emitted at their widened width — pass through.
     pub fnc i32_to_rt_i64(e Expr, val string) : string {
-        if this.is_wide_int_lit(e) { return val; }
+        elty: string = this.llvm_type(this.get_expr_type(e));
+        // A literal beyond i32 keeps its raw text: it is already exact at
+        // i64 as long as its type is not wider than 64 bits.
+        if this.is_wide_int_lit(e) && this.lty_width(elty) <= 64 { return val; }
         // The register may already be 64-bit (int<64> loads) or narrower
         // (char) — widen through the value's own width.
-        elty: string = this.llvm_type(this.get_expr_type(e));
         if elty == "i64" { return val; }
         r: string = this.new_reg();
         if elty == "i32" || elty.bsize == 0 {
             this.emit("  " + r + " = sext i32 " + val + " to i64");
+            return r;
+        }
+        if this.lty_width(elty) > 64 {
+            this.emit("  " + r + " = trunc " + elty + " " + val + " to i64");
+            // A silent truncation could turn a huge index into a small one
+            // and defeat a later bounds check. Accept only values that the
+            // low 64 bits represent exactly, under either signedness.
+            bs: string = this.new_reg();
+            this.emit("  " + bs + " = sext i64 " + r + " to " + elty);
+            ok_s: string = this.new_reg();
+            this.emit("  " + ok_s + " = icmp eq " + elty + " " + bs + ", " + val);
+            bu: string = this.new_reg();
+            this.emit("  " + bu + " = zext i64 " + r + " to " + elty);
+            ok_u: string = this.new_reg();
+            this.emit("  " + ok_u + " = icmp eq " + elty + " " + bu + ", " + val);
+            okb: string = this.new_reg();
+            this.emit("  " + okb + " = or i1 " + ok_s + ", " + ok_u);
+            ok_l: string = this.new_label("w64_ok");
+            bad_l: string = this.new_label("w64_bad");
+            this.emit("  br i1 " + okb + ", label %" + ok_l + ", label %" + bad_l);
+            this.emit(bad_l + ":");
+            msg: string = this.const_str_of("Runtime error: integer value does not fit in 64 bits.\n");
+            this.emit("  call i32 (i8*, ...) @printf(i8* " + msg + ")");
+            this.emit("  call void @exit(i64 1)");
+            this.emit("  unreachable");
+            this.emit(ok_l + ":");
+            this.current_block_terminated = false;
             return r;
         }
         this.emit("  " + r + " = sext " + elty + " " + val + " to i64");
@@ -4223,6 +4285,11 @@ pub def CodeGen : class {
             return fw;
         }
         kw: string = this.new_reg();
+        if this.lty_width(klty) > 64 {
+            // Wider than i64: the runtime keys integers by their decimal
+            // text, so format the full-width value directly.
+            return this.wide_int_to_str(key_val, key_t);
+        }
         if klty == "i64" {
             if this.is_uint_type(key_t) {
                 this.emit("  " + kw + " = call i8* @leash_sh_uint_key(i64 " + key_val + ")");
@@ -4941,12 +5008,8 @@ pub def CodeGen : class {
     }
 
     pub fnc lty_bytes(lty string) : int {
-        if lty == "i1" { return 1; }
-        if lty == "i8" { return 1; }
-        if lty == "i16" { return 2; }
-        if lty == "i32" { return 4; }
-        if lty == "i64" { return 8; }
-        if lty == "i128" { return 16; }
+        w: int = this.lty_width(lty);
+        if w > 0 { return (w + 7) / 8; }
         if lty == "double" { return 8; }
         if lty == "float" { return 4; }
         if lty == "half" { return 2; }
@@ -5057,7 +5120,26 @@ pub def CodeGen : class {
     // are validated statically; nothing to emit for them.
     pub fnc shift_range_check(amt string, amt_lty string, width int, amt_expr Expr) : void {
         if this.cur_func_unsafe { return; }
-        if amt_expr != null && amt_expr.kind == ExprKind.INT { return; }
+        if amt_expr != null && amt_expr.kind == ExprKind.INT {
+            a64: int<64> = amt_expr.ival;
+            // A valid constant needs no check. An invalid one is poison in
+            // LLVM (the typechecker rejects it in function bodies, but
+            // global/static initializers are not fully checked), so route
+            // execution into the trap path with a constant-false branch;
+            // the shift itself lands in an unreachable block.
+            if a64 >= 0 && a64 < width { return; }
+            ok_l: string = this.new_label("sh_ok");
+            fail_l: string = this.new_label("sh_fail");
+            this.emit("  br i1 false, label %" + ok_l + ", label %" + fail_l);
+            this.emit(fail_l + ":");
+            m: string = this.const_str_of("Runtime error: Shift amount out of range [0, " + tostring(width - 1) + "].\n");
+            this.emit("  call i32 (i8*, ...) @printf(i8* " + m + ")");
+            this.emit("  call void @exit(i64 1)");
+            this.emit("  unreachable");
+            this.emit(ok_l + ":");
+            this.current_block_terminated = false;
+            return;
+        }
         if amt.bsize == 0 || amt[0] != '%' { return; }
         ok_l: string = this.new_label("sh_ok");
         fail_l: string = this.new_label("sh_fail");
@@ -5123,9 +5205,18 @@ pub def CodeGen : class {
         lty: string = this.llvm_type(target);
         bits: int = this.lty_width(lty);
         if bits > 64 {
-            // Wide targets have no native int: keep the existing path.
+            // Check at 64 bits (the widest range the helper covers), then
+            // extend: a value that fits i64 always fits a wider int.
+            sgw: int = 1;
+            if this.is_uint_type(target) { sgw = 0; }
+            w0: string = this.new_reg();
+            this.emit("  " + w0 + " = call i64 @leash_int_from_double_checked(double " + val + ", i64 64, i64 " + tostring(sgw) + ")");
             res0: string = this.new_reg();
-            this.emit("  " + res0 + " = fptosi " + from_lty + " " + val + " to " + lty);
+            if sgw == 0 {
+                this.emit("  " + res0 + " = zext i64 " + w0 + " to " + lty);
+            } else {
+                this.emit("  " + res0 + " = sext i64 " + w0 + " to " + lty);
+            }
             return res0;
         }
         sg: int = 1;
@@ -5146,35 +5237,87 @@ pub def CodeGen : class {
         return true;
     }
 
+    // Branch to a fatal runtime error unless in_range (a bool register)
+    // holds. A no-op when there is nothing to check.
+    pub fnc emit_range_abort(in_range string, to_t string) : void {
+        if in_range.bsize == 0 { return; }
+        ok_l: string = this.new_label("sc_ok");
+        bad_l: string = this.new_label("sc_bad");
+        this.emit("  br i1 " + in_range + ", label %" + ok_l + ", label %" + bad_l);
+        this.emit(bad_l + ":");
+        msg: string = this.const_str_of("Runtime error: value out of range for scast to '" + to_t + "'.\n");
+        this.emit("  call i32 (i8*, ...) @printf(i8* " + msg + ")");
+        this.emit("  call void @exit(i64 1)");
+        this.emit("  unreachable");
+        this.emit(ok_l + ":");
+        this.current_block_terminated = false;
+    }
+
     // int -> int scast: prove the source value fits the destination's
     // range before narrowing, so a lossy conversion aborts instead of
-    // silently wrapping. The comparison runs in i64; widths above 64
-    // bits keep the plain cast.
+    // silently wrapping. Sources wider than 64 bits are checked at their
+    // own width: a round trip through the destination proves the fit.
     pub fnc emit_checked_int_cast(val string, from_t string, to_t string) : string {
         from_lty: string = this.llvm_type(from_t);
         to_lty: string = this.llvm_type(to_t);
-        if from_lty == to_lty && this.int_type_signed(from_t) == this.int_type_signed(to_t) { return val; }
+        fsg: bool = this.int_type_signed(from_t);
+        tsg: bool = this.int_type_signed(to_t);
+        if from_lty == to_lty && fsg == tsg { return val; }
         fw: int = this.lty_width(from_lty);
         tw: int = this.lty_width(to_lty);
         if fw <= 0 { fw = 64; }
         if tw <= 0 { tw = 64; }
-        if fw > 64 || tw > 64 {
-            r0: string = this.new_reg();
-            this.emit("  " + r0 + " = trunc " + from_lty + " " + val + " to " + to_lty);
-            return r0;
+        if fw > 64 {
+            in_range_w: string = "";
+            // A signed value into an unsigned destination must be
+            // non-negative; everything else is proved by the round trip.
+            if fsg && !tsg {
+                in_range_w = this.new_reg();
+                this.emit("  " + in_range_w + " = icmp sge " + from_lty + " " + val + ", 0");
+            }
+            if tw < fw {
+                t0w: string = this.new_reg();
+                this.emit("  " + t0w + " = trunc " + from_lty + " " + val + " to " + to_lty);
+                backw: string = this.new_reg();
+                if tsg {
+                    this.emit("  " + backw + " = sext " + to_lty + " " + t0w + " to " + from_lty);
+                } else {
+                    this.emit("  " + backw + " = zext " + to_lty + " " + t0w + " to " + from_lty);
+                }
+                fitw: string = this.new_reg();
+                this.emit("  " + fitw + " = icmp eq " + from_lty + " " + backw + ", " + val);
+                if in_range_w.bsize > 0 {
+                    combw: string = this.new_reg();
+                    this.emit("  " + combw + " = and i1 " + in_range_w + ", " + fitw);
+                    in_range_w = combw;
+                } else {
+                    in_range_w = fitw;
+                }
+            }
+            this.emit_range_abort(in_range_w, to_t);
+            if to_lty == from_lty { return val; }
+            rw: string = this.new_reg();
+            if tw < fw {
+                this.emit("  " + rw + " = trunc " + from_lty + " " + val + " to " + to_lty);
+            } also tsg && fsg {
+                this.emit("  " + rw + " = sext " + from_lty + " " + val + " to " + to_lty);
+            } else {
+                this.emit("  " + rw + " = zext " + from_lty + " " + val + " to " + to_lty);
+            }
+            return rw;
         }
-        // Widen the source to i64 with its own signedness.
+        // Source fits in i64: widen it to i64 with its own signedness.
         v64: string = val;
         if fw < 64 {
             v64 = this.new_reg();
-            if this.int_type_signed(from_t) {
+            if fsg {
                 this.emit("  " + v64 + " = sext " + from_lty + " " + val + " to i64");
             } else {
                 this.emit("  " + v64 + " = zext " + from_lty + " " + val + " to i64");
             }
         }
         in_range: string = "";
-        if this.int_type_signed(to_t) {
+        if tsg {
             if tw < 64 {
                 one64: int<64> = 1;
                 half: int<64> = one64 << (tw - 1);
@@ -5187,7 +5330,7 @@ pub def CodeGen : class {
                 in_range = this.new_reg();
                 this.emit("  " + in_range + " = and i1 " + hi_ok + ", " + lo_ok);
             }
-            // A signed 64-bit destination accepts every i64 source.
+            // A signed 64-bit (or wider) destination accepts every i64 source.
         } else {
             if tw >= 64 {
                 in_range = this.new_reg();
@@ -5199,20 +5342,17 @@ pub def CodeGen : class {
                 this.emit("  " + in_range + " = icmp ule i64 " + v64 + ", " + hi_u);
             }
         }
-        if in_range.bsize > 0 {
-            ok_l: string = this.new_label("sc_ok");
-            bad_l: string = this.new_label("sc_bad");
-            this.emit("  br i1 " + in_range + ", label %" + ok_l + ", label %" + bad_l);
-            this.emit(bad_l + ":");
-            msg: string = this.const_str_of("Runtime error: value out of range for scast to '" + to_t + "'.\n");
-            this.emit("  call i32 (i8*, ...) @printf(i8* " + msg + ")");
-            this.emit("  call void @exit(i64 1)");
-            this.emit("  unreachable");
-            this.emit(ok_l + ":");
-            this.current_block_terminated = false;
-        }
+        this.emit_range_abort(in_range, to_t);
         if to_lty == "i64" { return v64; }
         r: string = this.new_reg();
+        if this.lty_width(to_lty) > 64 {
+            if tsg {
+                this.emit("  " + r + " = sext i64 " + v64 + " to " + to_lty);
+            } else {
+                this.emit("  " + r + " = zext i64 " + v64 + " to " + to_lty);
+            }
+            return r;
+        }
         this.emit("  " + r + " = trunc i64 " + v64 + " to " + to_lty);
         return r;
     }
@@ -5260,6 +5400,23 @@ pub def CodeGen : class {
             this.emit("  " + both + " = and i1 " + is_min + ", " + is_mone);
             bad = this.new_reg();
             this.emit("  " + bad + " = or i1 " + zero + ", " + both);
+        } also !unsigned && bits > 64 {
+            // Wide signed MIN has no decimal constant we can spell in i64:
+            // it is the only non-zero value equal to its own negation.
+            neg_l: string = this.new_reg();
+            this.emit("  " + neg_l + " = sub " + lty + " 0, " + l);
+            same: string = this.new_reg();
+            this.emit("  " + same + " = icmp eq " + lty + " " + l + ", " + neg_l);
+            nz: string = this.new_reg();
+            this.emit("  " + nz + " = icmp ne " + lty + " " + l + ", 0");
+            min_only: string = this.new_reg();
+            this.emit("  " + min_only + " = and i1 " + same + ", " + nz);
+            is_mone_w: string = this.new_reg();
+            this.emit("  " + is_mone_w + " = icmp eq " + lty + " " + r + ", -1");
+            both_w: string = this.new_reg();
+            this.emit("  " + both_w + " = and i1 " + min_only + ", " + is_mone_w);
+            bad = this.new_reg();
+            this.emit("  " + bad + " = or i1 " + zero + ", " + both_w);
         }
         this.emit("  br i1 " + bad + ", label %" + fail_l + ", label %" + ok_l);
         this.emit(fail_l + ":");
@@ -5540,7 +5697,14 @@ pub def CodeGen : class {
             this.emit("  " + bp + " = bitcast " + pl + "* " + vdatap + " to " + vty + "*");
             lv: string = this.new_reg();
             this.emit("  " + lv + " = load " + vty + ", " + vty + "* " + bp + ", align 1");
-            this.emit_union_print(lv, vty);
+            vleash: string = this.tc.union_variant_type(uname, vi);
+            if this.is_wide_int_type(vleash) {
+                // i64 printf would truncate a wide value: format it exactly.
+                ws: string = this.wide_int_to_str(lv, vleash);
+                this.emit("  call i32 (i8*, ...) @printf(i8* getelementptr inbounds ([3 x i8], [3 x i8]* @.fmt_s, i64 0, i64 0), i8* " + ws + ")");
+            } else {
+                this.emit_union_print(lv, vty);
+            }
             this.emit("  br label %" + mrg);
             vi = vi + 1;
         }
@@ -6476,7 +6640,11 @@ pub def CodeGen : class {
     pub fnc get_expr_type(e Expr) : string {
 
         if e == null { return "void"; }
-        if e.kind == ExprKind.INT { return "int"; }
+        if e.kind == ExprKind.INT {
+            wlt: string = this.wide_lit_type(e);
+            if wlt.bsize > 0 { return wlt; }
+            return "int";
+        }
         if e.kind == ExprKind.FLOAT { return "float"; }
         if e.kind == ExprKind.STRING { return "string"; }
         if e.kind == ExprKind.CHAR { return "char"; }
@@ -6560,8 +6728,11 @@ pub def CodeGen : class {
             // Out-of-i32-range int literals are i64 constants in python
             // (codegen._const_int widens), so an int-family binop with one
             // operand runs at int<64> — stores truncate at the boundary.
-            if (this.is_wide_int_lit(e.left) && (rt == "int" || rt == "uint" || rt == "char" || rt == "int64" || rt == "int<64>")) ||
-               (this.is_wide_int_lit(e.right) && (lt == "int" || lt == "uint" || lt == "char" || lt == "int64" || lt == "int<64>")) {
+            // A literal too big for i64 is typed at its own wide width
+            // instead; never pull it back down to i64.
+            if ((this.is_wide_int_lit(e.left) && (rt == "int" || rt == "uint" || rt == "char" || rt == "int64" || rt == "int<64>")) ||
+                (this.is_wide_int_lit(e.right) && (lt == "int" || lt == "uint" || lt == "char" || lt == "int64" || lt == "int<64>")))
+               && !this.is_wide_int_type(lt) && !this.is_wide_int_type(rt) {
                 return "int<64>";
             }
             // Numeric ops promote like python's _check_binary_op: float
@@ -8207,6 +8378,12 @@ pub def CodeGen : class {
                     sc_to: string = this.tc.resolve_type_alias(sc_target);
                     sc_arg: Expr = e.args.get(1);
                     sc_from: string = this.get_expr_type(sc_arg);
+                    // A literal wider than i32 is emitted as an i64 constant
+                    // (python widening); type it that way so the fit check
+                    // sees its real value instead of an i32-truncated one.
+                    if sc_arg.kind == ExprKind.INT && this.is_wide_int_lit(sc_arg) && !this.is_wide_int_type(sc_from) {
+                        sc_from = "int<64>";
+                    }
                     sc_tlty: string = this.llvm_type(sc_to);
                     sc_flty: string = this.llvm_type(sc_from);
                     if !this.cur_func_unsafe {
@@ -11156,24 +11333,40 @@ pub def CodeGen : class {
                             // leash_str_append_int / _char (no heap alloc).
                             if sa_pt == "int" || sa_pt == "uint" || this.is_sized_int_type(sa_pt) {
                                 sa_iv: string = this.gen_expr(sa_piece);
-                                // Widen to i64 for the helper.
-                                if sa_pt == "uint" {
-                                    sa_w: string = this.new_reg();
-                                    this.emit("  " + sa_w + " = zext i32 " + sa_iv + " to i64");
-                                    sa_iv = sa_w;
-                                } also sa_pt == "int" {
-                                    sa_w2: string = this.new_reg();
-                                    this.emit("  " + sa_w2 + " = sext i32 " + sa_iv + " to i64");
-                                    sa_iv = sa_w2;
-                                } also sa_pt != "int" && !this.is_sized_int_type(sa_pt) {
-                                    sa_w2: string = this.new_reg();
-                                    this.emit("  " + sa_w2 + " = sext i32 " + sa_iv + " to i64");
-                                    sa_iv = sa_w2;
+                                if this.is_wide_int_type(sa_pt) {
+                                    // Wider than i64: append the exact decimal
+                                    // text instead of truncating to 64 bits.
+                                    sa_vals.pushb(this.wide_int_to_str(sa_iv, sa_pt));
+                                    sa_types.pushb("string");
+                                } else {
+                                    // Widen to i64 for the helper.
+                                    if sa_pt == "uint" {
+                                        sa_w: string = this.new_reg();
+                                        this.emit("  " + sa_w + " = zext i32 " + sa_iv + " to i64");
+                                        sa_iv = sa_w;
+                                    } also sa_pt == "int" {
+                                        sa_w2: string = this.new_reg();
+                                        this.emit("  " + sa_w2 + " = sext i32 " + sa_iv + " to i64");
+                                        sa_iv = sa_w2;
+                                    } also this.is_sized_int_type(sa_pt) {
+                                        sw: int = this.sized_int_width(sa_pt);
+                                        if sw != 64 {
+                                            sa_w3: string = this.new_reg();
+                                            if this.sized_int_is_signed(sa_pt) {
+                                                this.emit("  " + sa_w3 + " = sext i" + tostring(sw) + " " + sa_iv + " to i64");
+                                            } else {
+                                                this.emit("  " + sa_w3 + " = zext i" + tostring(sw) + " " + sa_iv + " to i64");
+                                            }
+                                            sa_iv = sa_w3;
+                                        }
+                                    } else {
+                                        sa_w2: string = this.new_reg();
+                                        this.emit("  " + sa_w2 + " = sext i32 " + sa_iv + " to i64");
+                                        sa_iv = sa_w2;
+                                    }
+                                    sa_vals.pushb(sa_iv);
+                                    sa_types.pushb("int64");
                                 }
-                                // Sized ints: sign/zero extend handled by concat_int_to_str;
-                                // here we just treat them as signed 64-bit.
-                                sa_vals.pushb(sa_iv);
-                                sa_types.pushb("int64");
                             } also sa_pt == "char" {
                                 sa_cv: string = this.gen_expr(sa_piece);
                                 sa_vals.pushb(sa_cv);
@@ -13644,6 +13837,7 @@ pub def CodeGen : class {
                         ginit = this.adapt_slice(ginit, g_rhst, g.typ);
                     }
                     g_lty: string = this.llvm_type(g.typ);
+                    ginit = this.coerce_store_val(g.init_val, ginit, g_lty, g.typ);
                     if this.is_vec_type(g.typ) {
                         this.emit("  store " + g_lty + " " + ginit + ", " + g_lty + "* @g_" + g.name);
                     } also this.is_hash_type(g.typ) {
@@ -13696,6 +13890,7 @@ pub def CodeGen : class {
                             init_val = this.slice_to_vec(init_val, fd_rhst, this.vec_inner_type(fd.typ), true);
                         } else {
                             init_val = this.adapt_slice(init_val, fd_rhst, fd.typ);
+                            init_val = this.coerce_store_val(fd.init, init_val, this.llvm_type(fd.typ), fd.typ);
                         }
                         this.emit("  store " + this.llvm_type(fd.typ) + " " + init_val + ", " + this.llvm_type(fd.typ) + "* @" + c.name + "_static_" + fd.name);
                     }
@@ -13710,6 +13905,7 @@ pub def CodeGen : class {
                             init_val = this.slice_to_vec(init_val, fd_rhst, this.vec_inner_type(fd.typ), true);
                         } else {
                             init_val = this.adapt_slice(init_val, fd_rhst, fd.typ);
+                            init_val = this.coerce_store_val(fd.init, init_val, this.llvm_type(fd.typ), fd.typ);
                         }
                         this.emit("  store " + this.llvm_type(fd.typ) + " " + init_val + ", " + this.llvm_type(fd.typ) + "* @" + s.name + "_static_" + fd.name);
                     }
@@ -13800,6 +13996,7 @@ pub def CodeGen : class {
                         ginit = this.adapt_slice(ginit, g_rhst, g.typ);
                     }
                     g_lty: string = this.llvm_type(g.typ);
+                    ginit = this.coerce_store_val(g.init_val, ginit, g_lty, g.typ);
                     this.emit("  store " + g_lty + " " + ginit + ", " + g_lty + "* @g_" + g.name);
                 } else if this.is_vec_type(g.typ) || this.is_hash_type(g.typ) {
                     this.gen_container_default("g_" + g.name, g.typ);
@@ -13815,6 +14012,7 @@ pub def CodeGen : class {
                             init_val = this.slice_to_vec(init_val, fd_rhst, this.vec_inner_type(fd.typ), true);
                         } else {
                             init_val = this.adapt_slice(init_val, fd_rhst, fd.typ);
+                            init_val = this.coerce_store_val(fd.init, init_val, this.llvm_type(fd.typ), fd.typ);
                         }
                         this.emit("  store " + this.llvm_type(fd.typ) + " " + init_val + ", " + this.llvm_type(fd.typ) + "* @" + c.name + "_static_" + fd.name);
                     }
@@ -13829,6 +14027,7 @@ pub def CodeGen : class {
                             init_val = this.slice_to_vec(init_val, fd_rhst, this.vec_inner_type(fd.typ), true);
                         } else {
                             init_val = this.adapt_slice(init_val, fd_rhst, fd.typ);
+                            init_val = this.coerce_store_val(fd.init, init_val, this.llvm_type(fd.typ), fd.typ);
                         }
                         this.emit("  store " + this.llvm_type(fd.typ) + " " + init_val + ", " + this.llvm_type(fd.typ) + "* @" + s.name + "_static_" + fd.name);
                     }

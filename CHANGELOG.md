@@ -5,6 +5,16 @@ All notable changes to the Leash compiler are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.4.13] - 2026-12-13
+
+### Fixed
+- **Big-integer safety holes.** A value wider than 64 bits used in a 64-bit runtime slot (an index, a range, a formatted argument) was silently truncated, so a huge index could wrap to a small one and bypass a bounds check; the conversion now verifies the value round-trips and aborts with "integer value does not fit in 64 bits" otherwise.
+- **`scast()` checks at wide widths.** Conversions whose source or destination is wider than 64 bits were unchecked or emitted invalid IR: `scast(char, 2^100)` now aborts instead of truncating, `scast(uint<512>, -1)` is rejected, and `scast(int<128>, 5)` compiles and converts correctly. The fit check also sees the real value of an i64-widened literal (`scast(int, 1234567890123)` aborts), and wide-to-string conversion is exact.
+- **Unions of wide integers.** The payload of a union with an `int<512>` variant was sized as 8 bytes (an overflow on store); it is now sized by the variant's true width, and `show()` prints wide variants exactly instead of truncating to 64 bits.
+- **Hashing wide integer keys** emitted invalid LLVM IR (`sext i512 to i64`); keys are now formatted at full width.
+- **Global and static initializers** are coerced to the declared type, so a wide global initialized from a narrower expression no longer emits invalid IR.
+- **Out-of-range constant shifts trap instead of poisoning.** A shift amount outside `[0, width)` was rejected in function bodies but unchecked in global/static initializers, where `g: int = 1 << 40;` silently produced an undefined value. The trap path is now emitted for constant amounts too.
+
 ## [2.4.12] - 2026-12-12
 
 ### Added

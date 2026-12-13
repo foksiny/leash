@@ -431,6 +431,15 @@ class TestPhase3bRegressions(_CompileRunBase):
         )
         self.assertIn("out of bounds", err)
 
+    def test_global_constant_shift_out_of_range_traps(self):
+        # Global initializers are not fully type-checked; an out-of-range
+        # constant shift used to produce poison (silently printing 0).
+        err = self._run_failure(
+            "g: int = 1 << 40;\n"
+            "fnc main() : void { show(g); }\n"
+        )
+        self.assertIn("Shift amount out of range", err)
+
     def test_pointer_arith_negative_offset(self):
         # H6: `p + (-1)` zext'd the offset to 4294967295 elements.
         out = self._compile_and_run(
