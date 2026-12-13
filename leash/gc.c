@@ -4286,6 +4286,14 @@ void leash_str_share(const char* s) {
     if (((a - (CELL_HDR + 8)) & ~((uintptr_t)gc_page_size - 1)) !=
         (a & ~((uintptr_t)gc_page_size - 1))) return;
     GC_LOCK();
+    // The header probe alone can false-positive on a rodata literal whose
+    // preceding bytes happen to look like a string cell; writing the shared
+    // bit there would fault on read-only pages. Only touch memory that the
+    // page directory says is ours.
+    if (gc_page_dir_find(a & ~((uintptr_t)gc_page_size - 1)) == 0) {
+        GC_UNLOCK();
+        return;
+    }
     struct gc_cell* c = (struct gc_cell*)(a - (CELL_HDR + 8));
     if ((c->flags & (CELL_IN_USE | CELL_STR)) == (CELL_IN_USE | CELL_STR)) {
         *(uint64_t*)(a - 8) |= STR_SHARED_BIT;
