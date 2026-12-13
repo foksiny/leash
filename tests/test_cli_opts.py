@@ -15,6 +15,16 @@ BIN_LEASHC = os.path.join(ROOT, "bin", "leashc")
 
 PROG = 'fnc main() {\n    show("hi");\n}\n'
 
+ARGS_PROG = (
+    'fnc main(args string[]) : void {\n'
+    '    i: int = 1;\n'
+    '    while i < args.size {\n'
+    '        show("[", args[i], "]");\n'
+    '        i = i + 1;\n'
+    '    }\n'
+    '}\n'
+)
+
 O_INFO = "info: the '-o' option is not supported; set the output file with 'to <path>'"
 
 
@@ -53,6 +63,16 @@ class TestCliOpts(unittest.TestCase):
                       r.stdout + r.stderr)
         run = _run([out], self.tmp)
         self.assertEqual(run.stdout.splitlines(), ["hi"])
+
+    def test_run_program_args_keep_exact_spelling(self):
+        p = os.path.join(self.tmp, "args.lsh")
+        with open(p, "w") as fh:
+            fh.write(ARGS_PROG)
+        want = ["a b", "it's", "$HOME", "", "*", "x; echo INJECTED"]
+        r = _run([BIN_LEASHC, "run", p, "--"] + want, ROOT)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        got = [ln[1:-1] for ln in r.stdout.splitlines() if ln.startswith("[")]
+        self.assertEqual(got, want)
 
     def test_info_lines_exact(self):
         # `-o` and unknown-option INFO lines are byte-exact.

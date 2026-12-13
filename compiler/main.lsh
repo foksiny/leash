@@ -8,7 +8,7 @@ use leashed::*;
 // Single source of truth for the release version. Bump discipline:
 // README, docs badges, CHANGELOG.
 fnc leash_version() : string {
-    return "2.4.14";
+    return "2.4.15";
 }
 
 // Prefix test (no stdlib dependency this early in main.lsh).
@@ -97,6 +97,29 @@ fnc shq(s string) : string {
         i = i + 1;
     }
     return out + "'";
+}
+
+// Quote one program argument so the shell `leash run` goes through hands
+// it to the program exactly as typed: apostrophes, spaces, $, globs.
+// POSIX uses single quotes; cmd.exe needs double quotes with % doubled.
+fnc quote_run_arg(a string) : string {
+    if host_is_win() {
+        q: string = "\"";
+        i: int = 0;
+        while i < a.bsize {
+            c: char = a[i];
+            if c == '"' {
+                q = q + "\\\"";
+            } also c == '%' {
+                q = q + "%%";
+            } else {
+                q = q + c;
+            }
+            i = i + 1;
+        }
+        return q + "\"";
+    }
+    return shq(a);
 }
 
 // Numeric rank of a seed file name (…/leash-1.9.0-target-x86_64):
@@ -703,8 +726,10 @@ fnc cmd_run(args string[]) : int {
             ri = ri + 1;
             continue;
         }
-        operand = args[ri];
-        stop;
+        // The first bare word is the file operand; keep scanning so a
+        // later `--` still opens the program-argument list.
+        if operand.bsize == 0 { operand = args[ri]; }
+        ri = ri + 1;
     }
     if ri >= args.size && sep_idx == args.size {
         // no operand and no "--": check for a late separator
@@ -719,7 +744,10 @@ fnc cmd_run(args string[]) : int {
     pi: int = sep_idx + 1;
     while pi < args.size {
         if prog_args.bsize > 0 { prog_args = prog_args + " "; }
-        prog_args = prog_args + args[pi];
+        // The driver appends these to a shell command line: quote each
+        // argv element so multi-word text, apostrophes, $ and globs reach
+        // the program exactly as typed.
+        prog_args = prog_args + quote_run_arg(args[pi]);
         pi = pi + 1;
     }
 
@@ -1632,7 +1660,10 @@ fnc cmd_dbg(args string[]) : int {
     pi: int = sep_idx + 1;
     while pi < args.size {
         if prog_args.bsize > 0 { prog_args = prog_args + " "; }
-        prog_args = prog_args + args[pi];
+        // The driver appends these to a shell command line: quote each
+        // argv element so multi-word text, apostrophes, $ and globs reach
+        // the program exactly as typed.
+        prog_args = prog_args + quote_run_arg(args[pi]);
         pi = pi + 1;
     }
 

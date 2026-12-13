@@ -5,6 +5,12 @@ All notable changes to the Leash compiler are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.4.15] - 2026-12-13
+
+### Fixed
+- **The scoped arena could reclaim live loop-carried strings.** A string written into an outer variable through a pointer alias inside a loop (`setit(&s, "v-" + tostring(i))`) was reclaimed at the iteration checkpoint because the escape analysis did not treat `&outer` arguments as escaping; string building then read overwritten memory (mark-and-sweep builds were correct, which is why affected projects set `gc: "true"`). Such loops now keep per-function lifetime, and the analysis also scans loop conditions, `for` steps and assignment-as-value targets.
+- **`leash run` mangled program arguments.** Arguments after `--` were dropped entirely, and forwarded text was concatenated into a shell command unquoted, so apostrophes, spaces, `$`, globs and empty arguments were lost or re-split. The operand scan now continues past the file name and every argv element is quoted for the host shell (POSIX or cmd.exe), so it reaches the program exactly as typed.
+
 ## [2.4.14] - 2026-12-13
 
 ### Changed

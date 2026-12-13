@@ -259,6 +259,30 @@ fnc main() {
 }
 """
 
+# A loop-carried string stored through a pointer alias: the callee writes
+# an iteration-local string into an outer slot, so the loop must not be
+# checkpointed (the lifetime audit cannot see through the call).
+ALIAS_LOOP = """\
+fnc setit(p: *string, v: string) : void {
+    *p = v;
+}
+fnc main() : void {
+    s: string = "";
+    i: int = 0;
+    while i < 5 {
+        setit(&s, "value-" + tostring(i));
+        i = i + 1;
+    }
+    junk: string = "";
+    j: int = 0;
+    while j < 200 {
+        junk = junk + "0123456789abcdef";
+        j = j + 1;
+    }
+    show("s=[", s, "]");
+}
+"""
+
 CONCURRENCY = """\
 worker fnc w(s string) : void {
     show("w:", s.bsize);
@@ -384,6 +408,9 @@ class TestArena(unittest.TestCase):
 
     def test_loop_churn_and_accumulator(self):
         self._assert_parity(LOOP_CHURN, "loopchurn")
+
+    def test_outer_string_store_through_pointer_alias(self):
+        self._assert_parity(ALIAS_LOOP, "aliasloop")
 
     def test_concurrency_outputs(self):
         plain = self._build(CONCURRENCY, "conc_plain", False)

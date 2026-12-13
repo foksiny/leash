@@ -2544,6 +2544,11 @@ pub def CodeGen : class {
         // temporaries in the bump until the function exits.
         inner: hash<string, bool>;
         this.ar_collect_inner(s.body, inner);
+        // The condition and the for-step run inside the checkpointed
+        // region too: a store there into an outer survivor is just as
+        // dangerous as one in the body.
+        if s.cond != null && this.ar_expr_outer_mutate(s.cond, inner) { return false; }
+        if s.for_step != null && this.ar_scan_outer(this.one_stmt_vec(s.for_step), inner) { return false; }
         if this.ar_scan_outer(s.body, inner) { return false; }
         return this.ar_loop_allocates(s);
     }
@@ -3075,6 +3080,20 @@ pub def CodeGen : class {
                 if this.ar_expr_outer_mutate(a2, inner) { return true; }
             }
             return false;
+        }
+        // Taking the address of an outer heap value hands the callee a
+        // writable alias into storage that outlives the iteration; a store
+        // through it would retain an iteration-local value in an outer slot.
+        if e.kind == ExprKind.UNARY && e.op == "&" && e.left != null {
+            addr_root: string = this.ar_expr_root(e.left);
+            if addr_root.bsize > 0 && !inner.isin(addr_root) {
+                at: string = this.ar_var_type(addr_root);
+                if at.bsize > 0 && this.ar_is_heap_type(at) { return true; }
+            }
+        }
+        // An assignment used as a value stores into its target.
+        if e.kind == ExprKind.BINOP && e.op == "=" && e.left != null {
+            if this.ar_target_outer(e.left, inner) { return true; }
         }
         // Recurse into sub-expressions.
         if e.left != null && this.ar_expr_outer_mutate(e.left, inner) { return true; }
