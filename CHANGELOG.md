@@ -5,6 +5,14 @@ All notable changes to the Leash compiler are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.4.14] - 2026-12-13
+
+### Changed
+- **Bootstrap seeds are real builds again.** The checked-in `bootstrap/leash-<version>-target-*` seeds are now produced from the current compiler for x86_64, x86, arm and win64 (each verified running under its target environment), instead of older binaries renamed to the new version. The JVM `.class` seed was removed: the JVM-compiled compiler cannot run (the generated `CodeGen` method exceeds the JVM's 64 KiB limit) and the JVM release bundle generates those classes as a reference artifact at release time.
+
+### Fixed
+- **`leash_str_share` could write into read-only memory.** The fast string-header probe could mistake a rodata literal for a GC string cell and set the copy-on-write shared bit there, faulting on read-only pages (seen as a page fault in the win64 compiler under wine). The probe now confirms the pointer belongs to a GC page before writing the header.
+
 ## [2.4.13] - 2026-12-13
 
 ### Fixed
