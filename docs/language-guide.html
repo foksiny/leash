@@ -48,7 +48,7 @@
       <a href="advanced.html" class="">Standalone pages</a>
       <a href="limitations.html" class="">Known limitations</a>
     </div>
-    <div class="sidenav-foot">Leash 2.4.11</div>
+    <div class="sidenav-foot">Leash 2.5.0</div>
   </aside>
 
   <main class="content" id="main-content">
@@ -68,7 +68,7 @@
           <div class="stat"><div class="value">512</div><div class="label">Maximum integer bit width</div></div>
           <div class="stat"><div class="value">128</div><div class="label">Maximum float bit width</div></div>
           <div class="stat"><div class="value">4</div><div class="label">Built-in collection families</div></div>
-          <div class="stat"><div class="value">2.4.10</div><div class="label">Language version</div></div>
+          <div class="stat"><div class="value">2.5.0</div><div class="label">Language version</div></div>
         </div>
 
         <div class="feature-grid">
@@ -386,6 +386,8 @@
 
         <h3>Introspection: <code>sizeof()</code> and <code>typeof()</code></h3>
         <p><code>sizeof()</code> returns the size in bytes of a type or expression, evaluated at compile time when possible. <code>typeof()</code> returns the type name of an expression as a string, known at compile time &mdash; useful for debugging and logging.</p>
+        <h3>Error outputs (<code>nil</code>), non-nil types (<code>!T</code>), and aggressive checking</h3>
+        <p>Fallible builtins such as <code>getint()</code>, <code>getfloat()</code>, <code>getstruct()</code>, <code>get()</code> (on EOF), <code>File.open()</code>, and <code>getenv()</code> report failure as <code>nil</code> instead of a silent default zero or empty string. Check <code>if x == nil { ... }</code> before using the value; using a <code>nil</code> result in arithmetic or dereferencing it aborts with a clear runtime error. Prefix any type with <code>!</code> (for example, <code>!int</code>, <code>!string</code>, <code>!Point</code>) &mdash; or use <code>nonil&lt;&amp;T&gt;</code>, <code>nonil&lt;*T&gt;</code>, or <code>nonil&lt;pointer&lt;T&gt;&gt;</code> for smart/raw pointers &mdash; to forbid <code>nil</code> at both compile time and runtime; types without <code>!</code> / <code>nonil&lt;&hellip;&gt;</code> may hold <code>nil</code>. Run <code>leash check file.lsh -agck</code> (or <code>--aggresive-checker</code>) to catch unchecked fallible values, divisions, indices, pops, casts, and dynamic shell commands.</p>
 
         <pre><code><span class="kw">def</span> Point : <span class="kw">struct</span> { x: <span class="kw">int</span>; y: <span class="kw">int</span> };
 

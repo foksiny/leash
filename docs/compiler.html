@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Compiler &amp; CLI - Leash documentation</title>
-<meta name="description" content="The complete reference for the Leash 2.4.10 command line: every command and flag, compilation targets, memory modes, the optimization pipeline, diagnostics and targets.">
+<meta name="description" content="The complete reference for the Leash 2.5.0 command line: every command and flag, compilation targets, memory modes, the optimization pipeline, diagnostics and targets.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Crect width=%27100%27 height=%27100%27 rx=%2722%27 fill=%27%23241f4d%27/%3E%3Ctext x=%2750%27 y=%2770%27 font-size=%2760%27 text-anchor=%27middle%27 font-family=%27monospace%27 fill=%27white%27%3EL%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 <script src="docs.js" defer></script>
@@ -48,7 +48,7 @@
       <a href="advanced.html" class="">Standalone pages</a>
       <a href="limitations.html" class="">Known limitations</a>
     </div>
-    <div class="sidenav-foot">Leash 2.4.11</div>
+    <div class="sidenav-foot">Leash 2.5.0</div>
   </aside>
 
   <main class="content" id="main-content">
@@ -66,7 +66,7 @@
               <tr><td><code>leash run [&lt;file&gt;]</code></td><td>Run file or project (without file, runs <code>config.lshc</code> project)</td></tr>
               <tr><td><code>leash dbg [&lt;file&gt;]</code></td><td>Run under the native source-level debugger (step / breakpoints)</td></tr>
               <tr><td><code>leash dump &lt;file&gt;</code></td><td>Dump LLVM IR to a <code>.ll</code> file</td></tr>
-              <tr><td><code>leash check &lt;file&gt;</code></td><td>Static analysis without compiling</td></tr>
+              <tr><td><code>leash check &lt;file&gt;</code></td><td>Static analysis without compiling (add <code>--aggresive-checker</code> / <code>-agck</code> for strict safety lints)</td></tr>
               <tr><td><code>leash init [dir]</code></td><td>Scaffold a new project</td></tr>
               <tr><td><code>leash build</code></td><td>Build project from <code>config.lshc</code></td></tr>
               <tr><td><code>leash install [&lt;path&gt;]</code></td><td>Install library to <code>~/.leash/libs/</code> (no args: build <code>config.lshc</code> <code>global_install</code> binaries to <code>~/.leash/bin/</code>, plus the runtime to <code>~/.leash/leash/</code> and the bundled stdlib)</td></tr>
@@ -74,7 +74,8 @@
               <tr><td><code>leash pkg &lt;subcommand&gt;</code></td><td>Package manager: init/publish/install/uninstall/list/info/update/add/lock/search (see the <a href="package-manager.html">Package Manager</a> page)</td></tr>
               <tr><td><code>leash self-host</code></td><td>3-stage bootstrap + fixed-point check; rebuilds <code>bin/leashc</code> from the current sources (see <a href="self-hosted.html">Self-Hosted Compiler</a>)</td></tr>
               <tr><td><code>leash update</code></td><td>Update Leash to the latest version</td></tr>
-              <tr><td><code>leash version</code></td><td>Print version information (<code>leash 2.4.10 (self-hosted)</code>)</td></tr>
+              <tr><td><code>leash version</code></td><td>Print version information (<code>leash 2.5.0 (self-hosted)</code>)</td></tr>
+              <tr><td><code>leash guide [topic|search]</code></td><td>Built-in interactive language guide (<code>--list</code> lists all topics)</td></tr>
               <tr><td><code>leash help [command]</code></td><td>Show help, optionally for one command</td></tr>
             </tbody>
           </table>
@@ -89,6 +90,7 @@
             <tbody>
               <tr><td><code>-O &lt;level&gt;</code>, <code>--opt &lt;level&gt;</code></td><td>compile, run, build</td><td>Optimization level: <code>0</code>&ndash;<code>4</code>, <code>s</code> (size), <code>z</code> (minimum size)</td></tr>
               <tr><td><code>--check</code></td><td>compile, run</td><td>Run the checker only; do not emit a binary</td></tr>
+              <tr><td><code>--aggresive-checker</code>, <code>-agck</code></td><td>compile, run, check</td><td>Run all safety checks (unchecked fallible calls like <code>getint</code>/<code>getfloat</code>/<code>getstruct</code>/<code>get</code>/<code>File.open</code>, unchecked <code>popb</code>/<code>popf</code>, divisions, indices, casts, dynamic <code>exec()</code>, <code>unsafe</code>/<code>nogc</code>) and print fix suggestions</td></tr>
               <tr><td><code>--verbose</code>, <code>-vb</code></td><td>all compile commands</td><td>Detailed, educational diagnostics and phase tracing</td></tr>
               <tr><td><code>--optimization-verbosity</code>, <code>-ov</code></td><td>compile, run</td><td>Accepted for CLI parity; enables <code>--verbose</code> output</td></tr>
               <tr><td><code>--warnings-as-errors</code>, <code>-oe</code></td><td>compile, run, build</td><td>Promote warnings to errors; a no-op in strict arena mode</td></tr>

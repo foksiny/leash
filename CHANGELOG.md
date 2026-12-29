@@ -5,6 +5,33 @@ All notable changes to the Leash compiler are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.5.0] - 2026-12-29
+
+### Added
+- **Aggressive safety checker (`--aggresive-checker`, `--aggressive-checker`, `-agck`).** Available on `check`, `compile`, and `run`, auditing unchecked fallible calls (`getint`, `getfloat`, `getstruct`, `get`, `getenv`, `File.open`), unchecked `nil` dereferences, unchecked `popb`/`popf`, unguarded division/modulo, unchecked indexing, `toint`/`tofloat` casts (suggesting `scast`), dynamic `exec()` strings, and `unsafe`/`nogc` functions with `why:`, `help:`, and `example:` fix suggestions.
+- **Non-nil types (`!T` and `nonil<...>`).** Prefix any type with `!` (e.g. `!int`, `!string`, `!Point`) or wrap smart/raw pointers with `nonil<&T>`, `nonil<*T>`, or `nonil<pointer<T>>` to forbid `nil` at both compile time and runtime (with runtime guards on stores, assignments, and pointer/ref/string parameters). Types without `!` / `nonil<...>` remain nullable.
+- **Built-in interactive guide (`leash guide`).** Built-in topic and search reference (`leash guide --list`, `leash guide <topic>`), plus Levenshtein `"Did you mean '...'?"` suggestions for unknown CLI commands and flags.
+- **Importable agent skill (`skills/leash/`).** Ships `SKILL.md` and `references/cheatsheet.md` covering Leash syntax, `leash guide`, `-agck`, `nil`-on-error handling, `!T`/`nonil<...>`, safety best practices, and arena/O4 optimization tips.
+
+### Changed
+- **Fallible builtins return `nil` on error.** `getint()`, `getfloat()`, and `getstruct()` now strictly validate input (rejecting empty/EOF, trailing non-numeric text, and `ERANGE` overflow) and report failure as `nil` instead of a silent `0`; `get()` returns `nil` on EOF. `x == nil` / `x != nil` work on fallible scalars via tracked flags, `show()` prints `"nil"`, and arithmetic or dereference on `nil` aborts with `Runtime error: unexpected nil value (...)`.
+- **Major speed, memory, CPU, and size improvements.**
+  - Streaming per-function recursive unrolling at `-O3`/`-O4` and warm IR cache extended to `-O4`: self-compile (`-O4 --emit-llvm`) dropped from 36.19 s to 11.95 s (**3.03× faster**), CPU time from 36.14 s to 11.83 s (**3.05× less**), and peak RSS from 428 MB to 157 MB (**2.73× less**); 3-stage bootstrap dropped from 2m 49s to 1m 7s.
+  - O(1) string length (`@leash_str_bsize`) for `s[i]`/`cstr(s)` (`string_reverse` O4: 173.77 ms → 5.75 ms, **30.20× faster**).
+  - Lazy heap allocation for >1 MiB of static TLS arena tables (`arena_str_intern`, `ar_lslot`, `ar_vroot`, `ar_rslot`) and per-iteration checkpoints for private loop heap vars (**~1.98× geomean RSS reduction**, **10.86×** on `alloc_churn_loop`).
+  - Alias-sound loop-invariant vector handle/data/size hoisting, positive-literal division trap elision (`pos_lit_fits_div`), single unsigned `icmp ult` bounds checks, `LSH_DEC2` non-inlined digit formatter, 8-byte chunked string hashing, and `nounwind` + `-fno-unwind-tables` + `-flto=thin` on native `-Os`/`-Oz` (**−24.9% / −28.4% geomean binary size**; `bin/leashc` `.eh_frame` 70 KB → 96 B, total −41 KB).
+- **Smarter diagnostics across compiler & runtime.** Cold runtime helpers `leash_rt_oob` (exact index, size, valid range/empty hint) and `leash_rt_div_err` (distinguishes divisor 0 vs signed `MIN / -1` overflow); tailored `type_mismatch_tip` and `teach(...)` hints across typechecker error sites including `VAR_DECL` mismatches; empty-file, comments-only, parse-error, and clang/link `--verbose` hints.
+- **Upgraded syntax highlighters & VS Code LSP (`2.5.0`).** Updated Vim, Emacs, and TextMate grammars (`future`, `nonil`, `!`, `skip`, `import`, `bsize`/`start`/`end`, numeric separators, nested generics, fixed multi-return and comment/interpolation rules). LSP now surfaces spawn failures, parses inline `parse error:` locations and multiline `example:` blocks, adds quick fixes for `"Did you mean"` and `-agck` `if x == nil` guards, fixes keyword hover and `inferLiteralType`, and uses `Set` lookups for semantic tokens.
+
+### Fixed
+- Signed integer widening and signed int→float casts now use `sext`/`sitofp` instead of `zext`.
+- `ir_rename_locals` skips LLVM named types (`%class.*`, `%struct.*`, `%union.*`) during recursive unrolling.
+- `ar_loop_vec_hoist_enter` clones hoist maps (`ar_hash_clone_ss`), eliminating an aliasing bug that caused LLVM 18 dominance/regalloc crashes.
+- `typeof(...)` / `sizeof(...)` now accept arbitrary expressions (fixing `typeof(1 + 2)` in `docs/language-guide.html`).
+- Overflow/OOM guards in `ar_istr_put`, `leash_sh_showb_append`, `lv_grow_cap`, `leash_sh_vec_ensure`, `lv_ensure_rooted`, `lv_extend`, `lv_insertv`, and `leash_sh_hash_insert`; skipped 0-byte `memmove` in `lv_insertv`.
+- Shell-quoted interpolated paths (`Path.shq`) in `driver.lsh` and `main.lsh`.
+- Fixed corrupted CRC/currency examples in `docs/stdlib.html` and clarified `leasharena_no_poison()` startup behavior in `README.md` and `docs/advanced.html`.
+
 ## [2.4.15] - 2026-12-13
 
 ### Fixed

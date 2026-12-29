@@ -28,6 +28,7 @@ common() {
     cp -R docs/. "$root/docs/"
     cp -R installthis "$root/stdlib"
     cp README.md LICENSE CHANGELOG.md "$root/"
+    cp -R skills "$root/skills"
 }
 
 emit_install_sh() {

@@ -153,11 +153,18 @@ export class DiagnosticsRunner {
             this.onResult(uri, diagnostics);
         };
 
-        proc.on('error', () => {
+        proc.on('error', err => {
             if (this.checks.get(uri) !== entry) return;
             clearTimeout(entry.timer);
             this.checks.delete(uri);
             try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+            const detail = err.message || String(err);
+            this.onResult(uri, [{
+                severity: DiagnosticSeverity.Warning,
+                range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+                message: `Could not run Leash compiler '${settings.executablePath}': ${detail}. Set 'leash.lsp.executablePath' or add 'leash' to PATH.`,
+                source: 'leash'
+            }]);
         });
         proc.on('close', finish);
     }
@@ -244,7 +251,7 @@ export class DiagnosticsRunner {
         const n = lines.length;
         while (i < n) {
             const line = lines[i];
-            const header = /^(error|warning)(?:\s*\[([A-Za-z0-9_-]+)\])?\s*:\s*(.*)$/.exec(line);
+            const header = /^(?:parse\s+)?(error|warning)(?:\s*\[([A-Za-z0-9_-]+)\])?\s*:\s*(.*)$/.exec(line);
             if (!header) {
                 i++;
                 continue;
@@ -256,17 +263,24 @@ export class DiagnosticsRunner {
             let file = '';
             let lineNo = 0;
             let colNo = 0;
+            const inlineLoc = /\bat\s+(?:line\s+)?(\d+):(\d+)/.exec(headline);
+            if (inlineLoc) {
+                lineNo = parseInt(inlineLoc[1], 10);
+                colNo = parseInt(inlineLoc[2], 10);
+            }
             const details: string[] = [];
-            const isHeader = (l: string) => /^(error|warning)(?:\s*\[[A-Za-z0-9_-]+\])?\s*:/.test(l);
+            const isHeader = (l: string) => /^(?:parse\s+)?(error|warning)(?:\s*\[[A-Za-z0-9_-]+\])?\s*:/.test(l);
             const isStopLine = (l: string) =>
                 isHeader(l) || /^\s*-->\s*.*:\d+/.test(l) ||
                 /^Checking '.*'\.\.\.$/.test(l) || /^Summary:/.test(l);
+            let inExample = false;
             while (i < n && !isHeader(lines[i])) {
                 const l = lines[i];
                 // Arena diagnostics use `file:line` (no column); parser and
                 // security diagnostics use `file:line:col`.
                 const loc = /^\s*-->\s*(.*?):(\d+)(?::(\d+))?/.exec(l);
                 if (loc) {
+                    inExample = false;
                     file = loc[1].trim();
                     lineNo = parseInt(loc[2], 10);
                     colNo = loc[3] ? parseInt(loc[3], 10) : 1;
@@ -277,6 +291,11 @@ export class DiagnosticsRunner {
                 const teaching = /^\s*=?\s*(why|help|example|trace|tip|note):\s*(.*)$/.exec(l);
                 if (teaching) {
                     details.push(`${teaching[1]}: ${teaching[2]}`);
+                    inExample = teaching[1] === 'example';
+                } else if (inExample && /^\s{4,}\S/.test(l) && details.length > 0) {
+                    details[details.length - 1] += `\n${l}`;
+                } else {
+                    inExample = false;
                 }
                 i++;
             }

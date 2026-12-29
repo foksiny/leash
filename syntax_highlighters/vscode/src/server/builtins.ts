@@ -10,10 +10,10 @@ export interface BuiltinDoc {
 export const BUILTIN_DOCS: Record<string, BuiltinDoc> = {
     'show': { sig: 'show(...args)', desc: 'Prints arguments to console with spaces and a newline.' },
     'showb': { sig: 'showb(...args)', desc: 'Prints arguments to console buffer without spaces/newlines.' },
-    'get': { sig: 'get(prompt?: string) : string', desc: 'Reads a line of user input from the console.' },
-    'getint': { sig: 'getint(prompt?: string) : int', desc: 'Reads a line and parses it as an integer.' },
-    'getfloat': { sig: 'getfloat(prompt?: string) : float', desc: 'Reads a line and parses it as a float.' },
-    'getstruct': { sig: 'getstruct(Type, prompt) : T', desc: 'Reads one line per scalar field of a struct.' },
+    'get': { sig: 'get(prompt?: string) : string', desc: 'Reads a line of user input from the console. Returns `nil` on EOF.' },
+    'getint': { sig: 'getint(prompt?: string) : int', desc: 'Reads a line and parses it as an integer. Returns `nil` on invalid input, overflow, or EOF.' },
+    'getfloat': { sig: 'getfloat(prompt?: string) : float', desc: 'Reads a line and parses it as a float. Returns `nil` on invalid input, overflow, or EOF.' },
+    'getstruct': { sig: 'getstruct(Type, prompt) : T', desc: 'Reads one line per scalar field of a struct. Returns `nil` if any field fails to parse or hits EOF.' },
     'keyget': { sig: 'keyget() : char', desc: 'Reads a single key press immediately.' },
     'size': { sig: 'size(collection) : int', desc: 'Returns the number of elements in an array, vector, or string.' },
     'pushb': { sig: 'pushb(val: T)', desc: 'Appends an element to the back of a vector.' },
@@ -105,6 +105,8 @@ export const BUILTIN_DOCS: Record<string, BuiltinDoc> = {
     'vec': { sig: 'vec<T>', desc: 'Dynamic array (vector) type.' },
     'vector': { sig: 'vector<T>', desc: 'Alias for `vec<T>`, dynamic array (vector) type.' },
     'matrix': { sig: 'matrix<T>', desc: 'Dynamically-sized, heap-allocated flat array with parallel element-wise math.' },
+    'future': { sig: 'future<T>', desc: 'Asynchronous result returned by an `async fnc`. Wait for it with `await`.' },
+    'nonil': { sig: 'nonil<T>', desc: 'Non-nil type wrapper (equivalent to `!T`); convenient for pointers like `nonil<&T>`, `nonil<*T>`, or `nonil<pointer<T>>`.' },
     'array': { sig: 'T[N]', desc: 'Fixed-size array type.' },
     'pointer': { sig: '*T', desc: 'Pointer type for low-level memory access.' },
     'File': { sig: 'File', desc: 'Built-in file class. Open with `File.open(path, mode)`.' }
@@ -127,6 +129,7 @@ export const KEYWORD_DOCS: Record<string, string> = {
     'loop': 'Infinite loop. Repeats block until `stop` or `return`.',
     'in': 'Used in foreach syntax (`in<array>`, `in<vector>`) and hash membership check.',
     'stop': 'Exits the current loop immediately (like `break`).',
+    'skip': 'Skips to the next iteration of the current loop (alias for `continue`).',
     'continue': 'Skips to the next iteration of the current loop.',
     'switch': 'Multi-way branch based on an expression value.',
     'case': 'A branch case within a switch block.',
@@ -155,6 +158,7 @@ export const KEYWORD_DOCS: Record<string, string> = {
     'pubif': 'Conditional compilation: `pubif(condition)` includes item only on matching platforms.',
     'extern': 'Declares an external function for FFI with native libraries.',
     'use': 'Imports an item from another module: `use module::Item;`. Use `alias` to create a local name: `use mymod alias mm;` or `use mod::Item alias Short;`.',
+    'import': 'Imports a module (alias keyword form supported by the lexer).',
     'alias': 'Creates a local alias for an import: `use mymod alias mm;` then `mm.item`, or `use mod::LongName alias Short;`.',
     'unsafe': 'Disables runtime safety checks (bounds checking, etc.) for performance.',
     'as': 'Type conversion or renaming keyword.',
@@ -195,7 +199,7 @@ export const BUILTIN_FUNCTIONS = [
 
 export const BUILTIN_TYPES = [
     'int', 'uint', 'float', 'bool', 'char', 'string', 'void',
-    'vec', 'vector', 'hash', 'matrix', 'array', 'pointer', 'File'
+    'vec', 'vector', 'hash', 'matrix', 'future', 'nonil', 'array', 'pointer', 'File'
 ];
 
 export interface BuiltinMember {
@@ -242,8 +246,9 @@ export const BUILTIN_MEMBERS: Record<string, BuiltinMember[]> = {
     ],
     'string': [
         { name: 'size', kind: 'field', sig: 'size : int', desc: 'Length of the string in characters.', params: [], returnType: 'int', isStatic: false },
+        { name: 'bsize', kind: 'field', sig: 'bsize : int', desc: 'Length of the string in UTF-8 bytes (O(1)).', params: [], returnType: 'int', isStatic: false },
         { name: 'size', kind: 'method', sig: 'size() : int', desc: 'Length of the string in Unicode code points.', params: [], returnType: 'int', isStatic: false },
-        { name: 'bsize', kind: 'method', sig: 'bsize() : int', desc: 'Length of the string in UTF-8 bytes.', params: [], returnType: 'int', isStatic: false },
+        { name: 'bsize', kind: 'method', sig: 'bsize() : int', desc: 'Length of the string in UTF-8 bytes (O(1)).', params: [], returnType: 'int', isStatic: false },
         { name: 'start', kind: 'method', sig: 'start(n?: int) : string', desc: 'First n characters (1 by default) as a new string.', params: [{ name: 'n', type: 'int', variadic: false, hasDefault: true }], returnType: 'string', isStatic: false },
         { name: 'end', kind: 'method', sig: 'end(n?: int) : string', desc: 'Last n characters (1 by default) as a new string.', params: [{ name: 'n', type: 'int', variadic: false, hasDefault: true }], returnType: 'string', isStatic: false },
         { name: 'replace', kind: 'method', sig: 'replace(old: string, new: string) : string', desc: 'Replaces text in the string.', params: [{ name: 'old', type: 'string', variadic: false, hasDefault: false }, { name: 'new', type: 'string', variadic: false, hasDefault: false }], returnType: 'string', isStatic: false },
@@ -289,10 +294,12 @@ export function getBuiltinMembers(typeName: string): BuiltinMember[] {
 export function inferLiteralType(tokenText: string): string | null {
     const t = tokenText;
     if (t === 'true' || t === 'false') return 'bool';
-    if (t.startsWith('"') || t.startsWith('\'')) return 'string';
-    if (/^0[xX][0-9a-fA-F]+/.test(t) || /^0[bB][01]+/.test(t)) return 'int';
-    if (/^\d+\.\d/.test(t)) return 'float';
-    if (/^\d+$/.test(t)) return 'int';
+    if (t.startsWith('"')) return 'string';
+    if (t.startsWith('\'')) return t.startsWith('\'\'\'') ? 'string' : 'char';
+    if (/^0[xX][0-9a-fA-F_]+\.[0-9a-fA-F_]*[pP][+-]?\d+/.test(t) || /^0[xX][0-9a-fA-F_]+[pP][+-]?\d+/.test(t)) return 'float';
+    if (/^0[xX][0-9a-fA-F_]+$/.test(t) || /^0[bB][01_]+$/.test(t) || /^0[oO][0-7_]+$/.test(t)) return 'int';
+    if (/^\d[\d_]*\.\d[\d_]*(?:[eE][+-]?\d+)?$/.test(t) || /^\d[\d_]*[eE][+-]?\d+$/.test(t)) return 'float';
+    if (/^\d[\d_]*$/.test(t)) return 'int';
     return null;
 }
 

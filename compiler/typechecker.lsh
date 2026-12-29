@@ -158,6 +158,8 @@ pub def TypeChecker : class {
     pub variadic_builtins: vec<string>;             // C builtins callable with extra args
     pub readonly_borrows: vec<string>;             // current function's read-only array params
     pub imut_vars: hash<string, bool>;             // current function's `imut` locals/params
+    pub fallible_vars: hash<string, bool>;         // locals assigned from fallible builtins (may be nil)
+    pub non_nil_vars: hash<string, bool>;          // locals declared as `!T` (never nil)
     pub alias_map: hash<string, int>;              // var -> alias-group index (p := o)
     pub alias_groups: vec<vec<string>>;            // alias-group members
     pub deleted_vars: hash<string, bool>;          // names poisoned by `del`
@@ -885,13 +887,15 @@ pub def TypeChecker : class {
     // compiler auto-addresses at the call site) — Python _types_compatible
     // grants the same leniency.
     pub fnc ref_arg_compatible(at string, expected string) : bool {
-        if expected.bsize > 0 && expected[0] == '&' {
-            inner: string = this.str_slice(expected, 1, expected.bsize);
-            if at.bsize > 0 && at[0] == '&' {
-                return this.types_compatible(this.str_slice(at, 1, at.bsize), inner);
+        exp_u: string = this.strip_non_nil(expected);
+        if exp_u.bsize > 0 && exp_u[0] == '&' {
+            inner: string = this.str_slice(exp_u, 1, exp_u.bsize);
+            at_u: string = this.strip_non_nil(at);
+            if at_u.bsize > 0 && at_u[0] == '&' {
+                return this.types_compatible(this.str_slice(at_u, 1, at_u.bsize), inner);
             }
-            if at == "*" + inner { return true; }
-            return this.types_compatible(at, inner);
+            if at_u == "*" + inner { return true; }
+            return this.types_compatible(at_u, inner);
         }
         return this.types_compatible(at, expected);
     }
@@ -946,7 +950,13 @@ pub def TypeChecker : class {
         // Unknown keyword arguments
         foreach _, kw in<vector> kw_names {
             if this.sig_index_of(pnames, kw) < 0 {
-                this.errors.pushb("Unexpected keyword argument '" + kw + "' for function '" + fname + "'");
+                kw_sug: string = this.closest_name(kw, pnames);
+                kw_fix: string = kw_sug.bsize > 0
+                    ? "Did you mean '" + kw_sug + "'? Check the parameter names in the declaration of '" + fname + "'."
+                    : "Check the parameter names in the declaration of '" + fname + "' (or pass arguments positionally).";
+                this.errors.pushb(this.teach("Unexpected keyword argument '" + kw + "' for function '" + fname + "'",
+                    "Function '" + fname + "' does not declare a parameter named '" + kw + "'.",
+                    kw_fix, ""));
             }
         }
 
@@ -999,17 +1009,21 @@ pub def TypeChecker : class {
             at: string = this.infer_expr(pos_args.get(ai2));
             this.check_restricted_arg(params.get(ai2), pos_args.get(ai2));
             if at.bsize > 0 && !this.ref_arg_compatible(this.strip_imut(at), this.strip_imut(params.get(ai2))) {
-                this.errors.pushb(this.teach("Argument " + tostring(ai2 + 1) + " of '" + fname + "' expects '" + this.strip_imut(params.get(ai2)) + "' but got '" + this.strip_imut(at) + "'.",
+                want_t: string = this.strip_imut(params.get(ai2));
+                got_t: string = this.strip_imut(at);
+                this.errors.pushb(this.teach("Argument " + tostring(ai2 + 1) + " of '" + fname + "' expects '" + want_t + "' but got '" + got_t + "'.",
                     "Functions are statically typed; the value at this position must match the declared parameter type.",
-                    "Convert it explicitly with `toint(...)`, `tofloat(...)`, `tostring(...)` or a checked `scast(TargetType, value)`.", ""));
+                    this.type_mismatch_tip(want_t, got_t), ""));
             }
             this.check_int_literal_fits(pos_args.get(ai2), params.get(ai2));
             // A read-only borrowed array handed to a mutable `&T` parameter
             pa: Expr = pos_args.get(ai2);
-            pt_i: string = params.get(ai2);
+            pt_i: string = this.strip_non_nil(params.get(ai2));
             if pt_i.bsize > 0 && pt_i[0] == '&' && pa != null && pa.kind == ExprKind.IDENT
                && this.is_readonly_borrow(pa.sval) {
-                this.errors.pushb("Argument " + tostring(ai2 + 1) + " of '" + fname + "' requires a mutable borrow ('&'), but '" + pa.sval + "' was borrowed read-only.");
+                this.errors.pushb(this.teach("Argument " + tostring(ai2 + 1) + " of '" + fname + "' requires a mutable borrow ('&'), but '" + pa.sval + "' was borrowed read-only.",
+                    "Plain array parameters are read-only borrows; passing them to a '&' parameter could mutate caller data unexpectedly.",
+                    "Declare the enclosing parameter as '&' (mutable borrow), or pass a copy of '" + pa.sval + "'.", ""));
             }
             ai2 = ai2 + 1;
         }
@@ -1022,7 +1036,11 @@ pub def TypeChecker : class {
                 kat: string = this.infer_expr(kw_vals.get(ki2));
                 this.check_restricted_arg(params.get(kidx2), kw_vals.get(ki2));
                 if kat.bsize > 0 && !this.ref_arg_compatible(this.strip_imut(kat), this.strip_imut(params.get(kidx2))) {
-                    this.errors.pushb("Argument '" + kw_names[ki2] + "' of '" + fname + "' expects '" + this.strip_imut(params.get(kidx2)) + "' but got '" + this.strip_imut(kat) + "'.");
+                    kw_want: string = this.strip_imut(params.get(kidx2));
+                    kw_got: string = this.strip_imut(kat);
+                    this.errors.pushb(this.teach("Argument '" + kw_names[ki2] + "' of '" + fname + "' expects '" + kw_want + "' but got '" + kw_got + "'.",
+                        "Functions are statically typed; the named argument must match the declared parameter type.",
+                        this.type_mismatch_tip(kw_want, kw_got), ""));
                 }
                 this.check_int_literal_fits(kw_vals[ki2], params[kidx2]);
             }
@@ -2180,13 +2198,24 @@ pub def TypeChecker : class {
             if e.op == "==" || e.op == "!=" {
                 if (lt_full == "nil") != (rt_full == "nil") {
                     other_t: string = lt_full;
-                    if lt_full == "nil" { other_t = rt_full; }
-                    other_base: string = this.base_of(this.strip_ref(other_t));
-                    // `File` is a builtin class in the reference (registered
-                    // in class_types) — the self-hosted keeps it special, so
-                    // allow it explicitly for null tests.
+                    other_e: Expr = e.left;
+                    if lt_full == "nil" {
+                        other_t = rt_full;
+                        other_e = e.right;
+                    }
+                    other_base: string = this.base_of(this.strip_non_nil(this.strip_ref(other_t)));
+                    // Allow nil checks on pointers, File, classes, structs, strings,
+                    // fallible builtins (getint/getfloat/getstruct/get/File.open),
+                    // and variables assigned from them.
                     if (other_base.bsize > 1 && other_base[0] == '*')
-                       || other_t == "File" || this.classes.isin(other_t) {
+                       || other_t == "File" || other_t == "string"
+                       || this.classes.isin(other_base) || this.structs.isin(other_base)
+                       || (other_e != null && other_e.kind == ExprKind.IDENT && this.fallible_vars.isin(other_e.sval))
+                       || this.is_fallible_nil_expr(other_e) {
+                        return "bool";
+                    }
+                    // Allow `== nil` / `!= nil` on any nullable (non-`!`) type.
+                    if !this.is_non_nil_type(other_t) {
                         return "bool";
                     }
                 }
@@ -2524,14 +2553,20 @@ pub def TypeChecker : class {
                 static_call: bool = e.left != null && e.left.kind == ExprKind.IDENT
                     && (this.classes.isin(e.left.sval) || this.generic_classes.isin(e.left.sval));
                 if static_call && !m_static {
-                    this.errors.pushb("Cannot call instance method '" + e.sval + "' statically on class '" + obj_type + "'");
+                    this.errors.pushb(this.teach("Cannot call instance method '" + e.sval + "' statically on class '" + obj_type + "'",
+                        "'" + e.sval + "' needs an instance ('this') and is not declared `static`.",
+                        "Create an instance first (`x := " + obj_type + " \{ ... \}; x." + e.sval + "(...)`), or mark the method `static`.", ""));
                 }
                 if !static_call && m_static && !this_recv {
-                    this.errors.pushb("Cannot call static method '" + e.sval + "' on an instance of class '" + obj_type + "'");
+                    this.errors.pushb(this.teach("Cannot call static method '" + e.sval + "' on an instance of class '" + obj_type + "'",
+                        "'" + e.sval + "' is declared `static` and belongs to the class, not an instance.",
+                        "Call it on the class name instead: `" + obj_type + "." + e.sval + "(...)`.", ""));
                 }
                 mparams: vec<string> = ci.get_method_params(e.sval);
                 if e.args.size != mparams.size {
-                    this.errors.pushb("Method '" + e.sval + "' of class '" + obj_type + "' expects " + tostring(mparams.size) + " arguments, but got " + tostring(e.args.size));
+                    this.errors.pushb(this.teach("Method '" + e.sval + "' of class '" + obj_type + "' expects " + tostring(mparams.size) + " arguments, but got " + tostring(e.args.size),
+                        "The method signature declares " + tostring(mparams.size) + " parameter(s).",
+                        "Pass exactly " + tostring(mparams.size) + " argument(s) to '" + obj_type + "." + e.sval + "(...)'.", ""));
                     this.fatal_idx = this.errors.size - 1;
                 } else {
                     // Generic class templates: only arity is checked (the
@@ -2543,7 +2578,11 @@ pub def TypeChecker : class {
                             mat: string = this.infer_expr(e.args.get(mai));
                             this.check_restricted_arg(mparams[mai], e.args.get(mai));
                             if mat.bsize > 0 && !this.ref_arg_compatible(this.strip_imut(mat), this.strip_imut(mparams[mai])) {
-                                this.errors.pushb("Argument " + tostring(mai + 1) + " of method '" + e.sval + "' expects '" + this.strip_imut(mparams[mai]) + "' but got '" + this.strip_imut(mat) + "'");
+                                mwant: string = this.strip_imut(mparams[mai]);
+                                mgot: string = this.strip_imut(mat);
+                                this.errors.pushb(this.teach("Argument " + tostring(mai + 1) + " of method '" + e.sval + "' expects '" + mwant + "' but got '" + mgot + "'",
+                                    "Methods are statically typed; the argument must match the parameter type.",
+                                    this.type_mismatch_tip(mwant, mgot), ""));
                             }
                         }
                         mai = mai + 1;
@@ -2658,7 +2697,9 @@ pub def TypeChecker : class {
                             }
                         }
                         if act_v.bsize > 0 && u_ty == obj_type && act_v != e.sval {
-                            this.errors.pushb("Reading union '" + obj_type + "' variant '" + e.sval + "' when '" + act_v + "' is active is type-punning and unsafe outside an `unsafe` function");
+                            this.errors.pushb(this.teach("Reading union '" + obj_type + "' variant '" + e.sval + "' when '" + act_v + "' is active is type-punning and unsafe outside an `unsafe` function",
+                                "Only the last-written variant of a union holds valid typed bytes.",
+                                "Read '." + act_v + "' instead, check '.cur' before reading, or move intentional bit reinterpretation into an `unsafe fnc`.", ""));
                         }
                     }
                 }
@@ -2690,7 +2731,14 @@ pub def TypeChecker : class {
             mem_base: string = this.base_of(mem_obj_t);
             if mem_base == "int" || mem_base == "uint" || mem_base == "char" || mem_base == "bool" || mem_base == "float" || mem_base == "string" ||
                (mem_obj_t.bsize > 2 && mem_obj_t[mem_obj_t.bsize - 1] == ']') {
-                this.errors.pushb("Type '" + mem_obj_t + "' has no member named '" + e.sval + "'");
+                mb_msg: string = "Type '" + mem_obj_t + "' has no member named '" + e.sval + "'";
+                mb_sug: string = this.closest_name(e.sval, this.method_names());
+                mb_fix: string = mb_sug.bsize > 0
+                    ? "Did you mean '" + mb_sug + "'? Primitive/array types only expose built-in properties like `.size` and `.bsize`."
+                    : "Use a `struct` or `class` for named fields; strings/arrays expose `.size` and `.bsize`.";
+                this.errors.pushb(this.teach(mb_msg,
+                    "Only structs, classes, unions, and enums define custom fields or variants.",
+                    mb_fix, ""));
             }
             return "int";
         }
@@ -2703,7 +2751,9 @@ pub def TypeChecker : class {
             // python's _check_pointer_member_access.
             praw: string = this.infer_expr(e.left);
             if !(praw.bsize > 1 && (praw[0] == '*' || praw[0] == '&')) {
-                this.errors.pushb("Cannot use '->' on non-pointer type '" + praw + "'");
+                this.errors.pushb(this.teach("Cannot use '->' on non-pointer type '" + praw + "'",
+                    "The '->' operator dereferences a pointer ('*T') or reference ('&T').",
+                    "Use '.' for direct field access on values, or take a pointer first with '&value'.", ""));
                 this.errors.pushb("Type '" + this.str_slice(praw, 1, praw.bsize) + "' is not a struct or class");
                 return "int";
             }
@@ -2733,7 +2783,9 @@ pub def TypeChecker : class {
             // Arrays and strings require an integer index (python parity).
             if (arr_t == "string" || (arr_t.bsize > 2 && arr_t[arr_t.bsize - 1] == ']'))
                && idx_t2.bsize > 0 && !this.is_int_family(idx_t2) {
-                this.errors.pushb("Array/string index must be an integer, but got '" + idx_t2 + "'");
+                this.errors.pushb(this.teach("Array/string index must be an integer, but got '" + idx_t2 + "'",
+                    "Arrays and strings are indexed by integer byte/element offset.",
+                    this.type_mismatch_tip("int", idx_t2), ""));
             }
             if arr_t == "string" { return "char"; }
             // vec<T> -> T
@@ -2809,7 +2861,9 @@ pub def TypeChecker : class {
                         }
                         if idx_ok && arr_sz > 0 && !this.in_unsafe_func {
                             if idx_v >= arr_sz || (0 - idx_v) > arr_sz {
-                                this.errors.pushb("Array index " + tostring(idx_v) + " is out of bounds for '" + arr_t + "'");
+                                this.errors.pushb(this.teach("Array index " + tostring(idx_v) + " is out of bounds for '" + arr_t + "'",
+                                    "Fixed array '" + arr_t + "' has " + tostring(arr_sz) + " element(s).",
+                                    "Use an index in 0.." + tostring(arr_sz - 1) + " (or -" + tostring(arr_sz) + "..-1 to index from the end).", ""));
                             }
                         }
                     }
@@ -2828,7 +2882,9 @@ pub def TypeChecker : class {
             // Cannot index a non-indexable value (Python parity).
             arr_base: string = this.base_of(arr_t);
             if arr_base == "int" || arr_base == "uint" || arr_base == "char" || arr_base == "bool" || arr_base == "float" {
-                this.errors.pushb("Cannot index a value of type '" + arr_t + "'");
+                this.errors.pushb(this.teach("Cannot index a value of type '" + arr_t + "'",
+                    "Only strings, arrays, vec<T>, and hash<K, V> support '[index]'.",
+                    "Check that the value is a collection or string before indexing it.", ""));
             }
             return "int";
         }
@@ -2856,7 +2912,9 @@ pub def TypeChecker : class {
                         }
                     }
                     if src_ptr {
-                        this.errors.pushb("Casting a pointer to integer with `as` is unsafe outside an `unsafe` function — this can hide pointers from the Garbage Collector");
+                        this.errors.pushb(this.teach("Casting a pointer to integer with `as` is unsafe outside an `unsafe` function — this can hide pointers from the Garbage Collector",
+                            "Converting a pointer to an integer prevents the runtime from tracking object lifetimes safely.",
+                            "Keep pointers typed, or move the low-level cast into an `unsafe fnc` if you genuinely need the raw address.", ""));
                     }
                 }
             }
@@ -2909,7 +2967,11 @@ pub def TypeChecker : class {
                         }
                         this.check_int_literal_fits(e.args.get(sfi), s_expected);
                         if s_actual.bsize > 0 && !this.types_compatible(s_actual, s_expected) {
-                            this.errors.pushb("Struct '" + e.sval + "' field '" + skey + "' expects '" + this.disp_type(s_expected) + "' but got '" + this.disp_type(s_actual) + "'.");
+                            d_se: string = this.disp_type(s_expected);
+                            d_sa: string = this.disp_type(s_actual);
+                            this.errors.pushb(this.teach("Struct '" + e.sval + "' field '" + skey + "' expects '" + d_se + "' but got '" + d_sa + "'.",
+                                "Every field in a struct initializer must match its declared field type.",
+                                this.type_mismatch_tip(d_se, d_sa), ""));
                         }
                     }
                     sfi = sfi + 1;
@@ -2933,7 +2995,9 @@ pub def TypeChecker : class {
                         elem_t: string = this.infer_expr(e.args.get(ei3));
                         if first_et.bsize > 0 && elem_t.bsize > 0
                            && !this.types_compatible(elem_t, first_et) {
-                            this.errors.pushb("Array contains mixed types: '" + first_et + "' and '" + elem_t + "'.");
+                            this.errors.pushb(this.teach("Array contains mixed types: '" + first_et + "' and '" + elem_t + "'.",
+                                "All elements of an array literal must share one uniform element type.",
+                                "Convert elements to match '" + first_et + "' (" + this.type_mismatch_tip(first_et, elem_t) + "), or use a `union` / `struct`.", ""));
                         }
                         ei3 = ei3 + 1;
                     }
@@ -3177,7 +3241,9 @@ pub def TypeChecker : class {
             } else if this.switch_is_int_literal(cv) {
                 raw: string = this.switch_raw_int(cv);
                 if raw.bsize > 0 && !this.switch_dec_fits(raw, sw_full) {
-                    this.errors.pushb("Switch case value " + raw + " is out of range for type '" + sw_full + "'.");
+                    this.errors.pushb(this.teach("Switch case value " + raw + " is out of range for type '" + sw_full + "'.",
+                        "This case literal can never match any value of type '" + sw_full + "'.",
+                        "Use a value within the range of '" + sw_full + "', or widen the switch expression type.", ""));
                 }
             }
         } else if this.enums.isin(sw_base) {
@@ -3192,7 +3258,9 @@ pub def TypeChecker : class {
         key: string = this.switch_case_key(cv, sw_base);
         if key.bsize > 0 {
             if seen.isin(key) {
-                this.errors.pushb("Duplicate switch case value '" + key + "' in the same switch; the later case is unreachable.");
+                this.errors.pushb(this.teach("Duplicate switch case value '" + key + "' in the same switch; the later case is unreachable.",
+                    "Leash stops at the first matching `case`, so repeating '" + key + "' would silently skip the second branch.",
+                    "Remove the duplicate case value, or merge both branches into one `case`.", ""));
             } else {
                 seen.push(key, true);
             }
@@ -3235,7 +3303,10 @@ pub def TypeChecker : class {
                 if s.value != null {
                     v_unk: string = this.infer_expr(s.value);
                     if this.fatal_idx < 0 && !this.types_compatible(v_unk, var_t) {
-                        this.errors.pushb("Variable '" + s.name + "' declared as '" + this.disp_type(var_t) + "' but assigned a value of type '" + this.disp_type(v_unk) + "'.");
+                        vd_msg1: string = "Variable '" + s.name + "' declared as '" + this.disp_type(var_t) + "' but assigned a value of type '" + this.disp_type(v_unk) + "'.";
+                        vd_tip1: string = this.type_mismatch_tip(var_t, v_unk);
+                        if vd_tip1.bsize > 0 { vd_msg1 = this.teach(vd_msg1, "The initializer expression type does not match the declared variable type.", vd_tip1, ""); }
+                        this.errors.pushb(vd_msg1);
                     }
                 }
                 return;
@@ -3294,6 +3365,13 @@ pub def TypeChecker : class {
                 empty_fn: vec<string>;
                 empty_fv: vec<Expr>;
                 s.value = Expr.make_struct_init(var_t, empty_fn, empty_fv);
+                if this.is_non_nil_type(this.current_func_ret) && s.value.kind == ExprKind.NIL {
+                    nn_rmsg: string = "Cannot return 'nil' from function '" + this.current_func_name + "' with non-nil return type '" + this.disp_type(this.current_func_ret) + "'.";
+                    this.errors.pushb(this.teach(nn_rmsg,
+                        "A return type prefixed with '!' guarantees the function never returns nil.",
+                        "Return a valid value, or remove '!' from the return type if returning nil on error is intended.",
+                        ""));
+                }
                 this.infer_expr(s.value);
             } also s.value != null {
                 gc_base: string = this.generic_class_base(var_t);
@@ -3317,7 +3395,10 @@ pub def TypeChecker : class {
                     }
                     v_gi: string = this.infer_expr(s.value);
                     if this.fatal_idx < 0 && !this.types_compatible(v_gi, var_t) {
-                        this.errors.pushb("Variable '" + s.name + "' declared as '" + this.disp_type(s.var_type) + "' but assigned a value of type '" + this.disp_type(v_gi) + "'.");
+                        vd_msg2: string = "Variable '" + s.name + "' declared as '" + this.disp_type(s.var_type) + "' but assigned a value of type '" + this.disp_type(v_gi) + "'.";
+                        vd_tip2: string = this.type_mismatch_tip(var_t, v_gi);
+                        if vd_tip2.bsize > 0 { vd_msg2 = this.teach(vd_msg2, "The initializer expression type does not match the declared variable type.", vd_tip2, ""); }
+                        this.errors.pushb(vd_msg2);
                     }
                 } also s.value.kind == ExprKind.METHOD_CALL
                    && s.value.left != null && s.value.left.kind == ExprKind.IDENT
@@ -3342,7 +3423,10 @@ pub def TypeChecker : class {
                     }
                     v_hashlit: bool = s.value.kind == ExprKind.ARRAY_LIT && s.value.field_names.size > 0;
                     if this.fatal_idx < 0 && !v_hashlit && !this.types_compatible(v_ei, var_t) {
-                        this.errors.pushb("Variable '" + s.name + "' declared as '" + this.disp_type(var_t) + "' but assigned a value of type '" + this.disp_type(v_ei) + "'.");
+                        vd_msg3: string = "Variable '" + s.name + "' declared as '" + this.disp_type(var_t) + "' but assigned a value of type '" + this.disp_type(v_ei) + "'.";
+                        vd_tip3: string = this.type_mismatch_tip(var_t, v_ei);
+                        if vd_tip3.bsize > 0 { vd_msg3 = this.teach(vd_msg3, "The initializer expression type does not match the declared variable type.", vd_tip3, ""); }
+                        this.errors.pushb(vd_msg3);
                     }
                 }
             }
@@ -3393,6 +3477,19 @@ pub def TypeChecker : class {
                     }
                 }
             }
+            if this.is_non_nil_type(s.var_type) {
+                this.non_nil_vars.push(s.name, true);
+                if s.value != null && s.value.kind == ExprKind.NIL {
+                    nn_msg: string = "Cannot assign 'nil' to non-nil variable '" + s.name + "' of type '" + this.disp_type(s.var_type) + "'.";
+                    this.errors.pushb(this.teach(nn_msg,
+                        "Types prefixed with '!' forbid nil values at both compile time and runtime.",
+                        "Provide a non-nil value, guard the source with `if x == nil`, or remove '!' from the type if nil is allowed.",
+                        "x: " + this.strip_non_nil(s.var_type) + " = nil;"));
+                }
+            }
+            if this.is_fallible_nil_expr(s.value) {
+                this.fallible_vars.push(s.name, true);
+            }
             this.define_var(s.name, var_t);
             this.record_const_candidate(s.name, var_t, s.value);
             return;
@@ -3402,6 +3499,16 @@ pub def TypeChecker : class {
             a_tt: string = this.infer_expr(s.target);
             a_tv: string = this.infer_expr(s.value);
             if s.target.kind == ExprKind.IDENT {
+                if this.non_nil_vars.isin(s.target.sval) && s.value != null && s.value.kind == ExprKind.NIL {
+                    nn_amsg: string = "Cannot assign 'nil' to non-nil variable '" + s.target.sval + "' of type '" + this.disp_type(a_tt) + "'.";
+                    this.errors.pushb(this.teach(nn_amsg,
+                        "Types prefixed with '!' forbid nil values at both compile time and runtime.",
+                        "Assign a non-nil value, guard the source with `if x == nil`, or remove '!' from the variable's type.",
+                        ""));
+                }
+                if this.is_fallible_nil_expr(s.value) {
+                    this.fallible_vars.push(s.target.sval, true);
+                }
                 this.check_restricted_source(a_tt, s.value);
                 if this.restricted_types.isin(a_tt) {
                     this.check_restricted_value(a_tt, s.target.sval, s.value);
@@ -3412,7 +3519,9 @@ pub def TypeChecker : class {
             if s.target.kind == ExprKind.INDEX && s.target.left != null {
                 str_base: string = this.infer_expr(s.target.left);
                 if str_base == "string" {
-                    this.errors.pushb("Strings are immutable: individual characters cannot be assigned.");
+                    this.errors.pushb(this.teach("Strings are immutable: individual characters cannot be assigned.",
+                        "Leash strings may be shared via copy-on-write or stored in read-only memory.",
+                        "Build a new string (e.g. with slicing, `replace()`, or a `vec<char>`), then assign it back.", ""));
                 }
             }
             // Element/field writes through read-only array params or `imut`
@@ -3422,10 +3531,14 @@ pub def TypeChecker : class {
                 mut_root: string = this.root_identifier(s.target);
                 if mut_root.bsize > 0 {
                     if this.readonly_borrows.isin(mut_root) {
-                        this.errors.pushb("Cannot mutate '" + mut_root + "': array parameters are read-only borrows.");
+                        this.errors.pushb(this.teach("Cannot mutate '" + mut_root + "': array parameters are read-only borrows.",
+                            "Leash forbids mutating plain array parameters to prevent accidental aliasing bugs.",
+                            "Accept a mutable borrow (`&T[]`) or `vec<T>`, or copy the array into a local variable first.", ""));
                     }
                     if this.imut_vars.isin(mut_root) {
-                        this.errors.pushb("Cannot mutate '" + mut_root + "': it was declared `imut`.");
+                        this.errors.pushb(this.teach("Cannot mutate '" + mut_root + "': it was declared `imut`.",
+                            "Variables marked `imut` cannot be modified after initialization.",
+                            "Remove `imut` from '" + mut_root + "' if you intend to modify it, or bind a new variable with the updated value.", ""));
                     }
                 }
             }
@@ -3508,7 +3621,11 @@ pub def TypeChecker : class {
                 }
             }
             if this.fatal_idx < 0 && a_tt.bsize > 0 && a_tv.bsize > 0 && !this.types_compatible(a_tv, a_tt) {
-                this.errors.pushb("Cannot assign a value of type '" + this.disp_type(a_tv) + "' to a variable of type '" + this.disp_type(a_tt) + "'.");
+                d_tt: string = this.disp_type(a_tt);
+                d_tv: string = this.disp_type(a_tv);
+                this.errors.pushb(this.teach("Cannot assign a value of type '" + d_tv + "' to a variable of type '" + d_tt + "'.",
+                    "Variables keep their declared or inferred type throughout their scope.",
+                    this.type_mismatch_tip(d_tt, d_tv), ""));
             }
             // C2: a literal RHS must fit the target variable's sign/width
             if a_tt.bsize > 0 {
@@ -3519,6 +3636,13 @@ pub def TypeChecker : class {
 
         if s.kind == StmtKind.RETURN {
             if s.value != null {
+                if this.is_non_nil_type(this.current_func_ret) && s.value.kind == ExprKind.NIL {
+                    nn_rmsg: string = "Cannot return 'nil' from function '" + this.current_func_name + "' with non-nil return type '" + this.disp_type(this.current_func_ret) + "'.";
+                    this.errors.pushb(this.teach(nn_rmsg,
+                        "A return type prefixed with '!' guarantees the function never returns nil.",
+                        "Return a valid value, or remove '!' from the return type if returning nil on error is intended.",
+                        ""));
+                }
                 this.infer_expr(s.value);
                 this.check_restricted_source(this.current_func_ret, s.value);
                 if this.restricted_types.isin(this.current_func_ret) {
@@ -3528,7 +3652,9 @@ pub def TypeChecker : class {
                 // function and would dangle once the frame is gone.
                 off: string = this.frame_escape_in(s.value);
                 if off.bsize > 0 && !this.arena_mode {
-                    this.errors.pushb("Cannot return the address of local '" + off + "': it lives on the current call frame and would dangle.");
+                    this.errors.pushb(this.teach("Cannot return the address of local '" + off + "': it lives on the current call frame and would dangle.",
+                        "Local variables are destroyed when the function returns, leaving any returned pointer invalid.",
+                        "Return '" + off + "' by value instead, store it in a `class` or caller-owned `&` parameter, or allocate it dynamically.", ""));
                 }
             }
             return;
@@ -3546,11 +3672,19 @@ pub def TypeChecker : class {
                 return;
             }
             if !this.funcs.isin(fname) {
-                this.errors.pushb("Cannot spawn unknown function '" + fname + "'");
+                sp_sug: string = this.closest_name(fname, this.known_func_names());
+                sp_fix: string = sp_sug.bsize > 0
+                    ? "Did you mean '" + sp_sug + "'? Ensure the target is declared with `worker fnc`."
+                    : "Declare it as `worker fnc " + fname + "(...) : void \{ ... \}` before spawning.";
+                this.errors.pushb(this.teach("Cannot spawn unknown function '" + fname + "'",
+                    "No function named '" + fname + "' is in scope.",
+                    sp_fix, ""));
                 return;
             }
             if !this.worker_funcs.isin(fname) {
-                this.errors.pushb("Cannot spawn non-worker function '" + fname + "' — spawn only runs `worker fnc` functions");
+                this.errors.pushb(this.teach("Cannot spawn non-worker function '" + fname + "' — spawn only runs `worker fnc` functions",
+                    "Only functions marked `worker` have thread-entry wrappers generated.",
+                    "Change `fnc " + fname + "` to `worker fnc " + fname + "` (returning `void`).", ""));
                 return;
             }
             sp_params: vec<string>;
@@ -3585,7 +3719,9 @@ pub def TypeChecker : class {
             cond_t: string = this.infer_expr(s.cond);
             cond_b: string = this.base_of(this.strip_ref(cond_t));
             if cond_b != "bool" && !this.is_type_param(cond_b) {
-                this.errors.pushb("'if' condition must be 'bool', but got '" + this.disp_type(cond_t) + "'.");
+                this.errors.pushb(this.teach("'if' condition must be 'bool', but got '" + this.disp_type(cond_t) + "'.",
+                    "Leash does not implicitly coerce numbers, strings, or pointers to bool.",
+                    "Write an explicit comparison (e.g. `x != 0`, `s.bsize > 0`, or `p != nil`).", ""));
             }
             this.enter_scope();
             foreach _, st in<vector> s.then_block { this.check_statement(st); }
@@ -3601,7 +3737,9 @@ pub def TypeChecker : class {
             cond_t: string = this.infer_expr(s.cond);
             cond_b: string = this.base_of(this.strip_ref(cond_t));
             if cond_b != "bool" && !this.is_type_param(cond_b) {
-                this.errors.pushb("'while' condition must be 'bool', but got '" + this.disp_type(cond_t) + "'.");
+                this.errors.pushb(this.teach("'while' condition must be 'bool', but got '" + this.disp_type(cond_t) + "'.",
+                    "Leash does not implicitly coerce numbers, strings, or pointers to bool.",
+                    "Write an explicit comparison (e.g. `x != 0`, `s.bsize > 0`, or `p != nil`).", ""));
             }
             this.enter_scope();
             foreach _, st in<vector> s.body { this.check_statement(st); }
@@ -3616,7 +3754,9 @@ pub def TypeChecker : class {
                 fcond_t: string = this.infer_expr(s.cond);
                 fcond_b: string = this.base_of(this.strip_ref(fcond_t));
                 if fcond_b != "bool" && !this.is_type_param(fcond_b) {
-                    this.errors.pushb("'for' condition must be 'bool', but got '" + this.disp_type(fcond_t) + "'.");
+                    this.errors.pushb(this.teach("'for' condition must be 'bool', but got '" + this.disp_type(fcond_t) + "'.",
+                        "Leash does not implicitly coerce numbers, strings, or pointers to bool.",
+                        "Write an explicit comparison (e.g. `i < n`).", ""));
                 }
             }
             if s.for_step != null { this.check_statement(s.for_step); }
@@ -3751,6 +3891,13 @@ pub def TypeChecker : class {
                     }
                     return;
                 }
+                if this.is_non_nil_type(this.current_func_ret) && s.value.kind == ExprKind.NIL {
+                    nn_rmsg: string = "Cannot return 'nil' from function '" + this.current_func_name + "' with non-nil return type '" + this.disp_type(this.current_func_ret) + "'.";
+                    this.errors.pushb(this.teach(nn_rmsg,
+                        "A return type prefixed with '!' guarantees the function never returns nil.",
+                        "Return a valid value, or remove '!' from the return type if returning nil on error is intended.",
+                        ""));
+                }
                 this.infer_expr(s.value);
                 return;
             }
@@ -3785,6 +3932,29 @@ pub def TypeChecker : class {
         b: int = s.bsize;
         while b > a && s[b - 1] == ' ' { b = b - 1; }
         return this.str_slice(s, a, b);
+    }
+
+    pub fnc is_non_nil_type(t string) : bool {
+        tt: string = this.strip_imut(t);
+        return tt.bsize > 1 && tt[0] == '!';
+    }
+
+    pub fnc strip_non_nil(t string) : string {
+        if t.bsize > 1 && t[0] == '!' {
+            return this.str_slice(t, 1, t.bsize);
+        }
+        return t;
+    }
+
+    pub fnc is_fallible_nil_expr(e Expr) : bool {
+        if e == null { return false; }
+        if e.kind == ExprKind.CALL {
+            return e.sval == "getint" || e.sval == "getfloat" || e.sval == "getstruct" || e.sval == "get" || e.sval == "getenv";
+        }
+        if e.kind == ExprKind.METHOD_CALL && e.left != null && e.left.kind == ExprKind.IDENT && e.left.sval == "File" && e.sval == "open" {
+            return true;
+        }
+        return false;
     }
 
     pub fnc strip_imut(t string) : string {
@@ -4714,6 +4884,10 @@ pub def TypeChecker : class {
         this.readonly_borrows = rb_clear;
         imut_clear: hash<string, bool>;
         this.imut_vars = imut_clear;
+        fv_clear: hash<string, bool>;
+        this.fallible_vars = fv_clear;
+        nn_clear: hash<string, bool>;
+        this.non_nil_vars = nn_clear;
         am_clear: hash<string, int>;
         this.alias_map = am_clear;
         ag_clear: vec<vec<string>>;
@@ -4838,11 +5012,15 @@ pub def TypeChecker : class {
 
     pub fnc types_compatible(src string, dst string) : bool {
         if src == dst { return true; }
+        dst_non_nil: bool = this.is_non_nil_type(dst);
+        src = this.strip_non_nil(src);
+        dst = this.strip_non_nil(dst);
+        if src == dst { return true; }
         if this.restricted_types.isin(src) { src = this.restricted_base[src]; }
         if this.restricted_types.isin(dst) { dst = this.restricted_base[dst]; }
         if src == dst { return true; }
         if src.bsize == 0 || dst.bsize == 0 { return true; }
-        if src == "nil" { return true; }
+        if src == "nil" { return !dst_non_nil; }
         if dst == "void" { return true; }
         // A union variable accepts any variant-compatible value (the
         // runtime tags it): python's assign path returns early for unions.
@@ -4946,7 +5124,7 @@ pub def TypeChecker : class {
     // are rejected instead of silently compiling to a fallback.
     pub fnc is_known_type(t string) : bool {
         if t.bsize == 0 { return true; }
-        tt: string = this.strip_imut(t);
+        tt: string = this.strip_non_nil(this.strip_imut(t));
         tt = this.resolve_type_alias(tt);
         if tt == "int" || tt == "uint" || tt == "float" || tt == "char" || tt == "bool" || tt == "string" || tt == "void" { return true; }
         // FFI conventions: macro-typed constants and pointer<T> spellings
@@ -5435,6 +5613,10 @@ pub def TypeChecker : class {
             this.readonly_borrows = rb_clear;
             imut_clear: hash<string, bool>;
             this.imut_vars = imut_clear;
+            fv_clear: hash<string, bool>;
+            this.fallible_vars = fv_clear;
+            nn_clear: hash<string, bool>;
+            this.non_nil_vars = nn_clear;
             am_clear: hash<string, int>;
             this.alias_map = am_clear;
             ag_clear: vec<vec<string>>;
@@ -5478,7 +5660,9 @@ pub def TypeChecker : class {
             if f.ret_type.bsize > 0 && !f.is_external {
                 fret_bare: string = this.strip_imut(this.resolve_type_alias(f.ret_type));
                 if fret_bare != "void" && !this.stmt_list_returns(f.body) {
-                    this.errors.pushb("Function '" + f.name + "' might not return a value on all paths.");
+                    this.errors.pushb(this.teach("Function '" + f.name + "' might not return a value on all paths.",
+                        "Declared return type is '" + f.ret_type + "', so every control-flow path must return a value.",
+                        "Add a `return <value>;` on the missing branch (or at the end of the function), or change the return type to `: void`.", ""));
                 }
             }
 
@@ -5500,6 +5684,10 @@ pub def TypeChecker : class {
                 this.define_var("this", c.name);
                 imut_clear2: hash<string, bool>;
                 this.imut_vars = imut_clear2;
+                fv_clear2: hash<string, bool>;
+                this.fallible_vars = fv_clear2;
+                nn_clear2: hash<string, bool>;
+                this.non_nil_vars = nn_clear2;
                 am_clear2: hash<string, int>;
                 this.alias_map = am_clear2;
                 ag_clear2: vec<vec<string>>;
@@ -5533,7 +5721,9 @@ pub def TypeChecker : class {
                 if m.ret_type.bsize > 0 {
                     mret_bare2: string = this.strip_imut(this.resolve_type_alias(m.ret_type));
                     if mret_bare2 != "void" && !this.stmt_list_returns(m.body) {
-                        this.errors.pushb("Function '" + c.name + "_" + m.name + "' might not return a value on all paths.");
+                        this.errors.pushb(this.teach("Function '" + c.name + "_" + m.name + "' might not return a value on all paths.",
+                            "Declared return type is '" + m.ret_type + "', so every control-flow path must return a value.",
+                            "Add a `return <value>;` on the missing branch (or at the end of the method), or change the return type to `: void`.", ""));
                     }
                 }
                 this.exit_scope();
@@ -5583,6 +5773,33 @@ pub def TypeChecker : class {
         if fix.bsize > 0 { out = out + "\n  help: " + fix; }
         if example.bsize > 0 { out = out + "\n  example: " + example; }
         return out;
+    }
+
+    pub fnc type_mismatch_tip(want string, got string) : string {
+        wb: string = this.base_of(this.strip_imut(want));
+        gb: string = this.base_of(this.strip_imut(got));
+        if wb == "string" {
+            return "Convert the '" + got + "' value with `tostring(value)`.";
+        }
+        if (wb == "int" || wb == "uint") && gb == "string" {
+            return "Parse the string with `toint(" + want + ", value)` (or `scast(" + want + ", value)` for a checked cast).";
+        }
+        if (wb == "int" || wb == "uint") && gb == "float" {
+            return "Convert explicitly with `scast(" + want + ", value)` (runtime-checked) or `toint(" + want + ", value)`.";
+        }
+        if (wb == "int" || wb == "uint") && (gb == "int" || gb == "uint") {
+            return "Use a checked cast `scast(" + want + ", value)` so overflow/sign mismatches are caught safely.";
+        }
+        if wb == "float" && (gb == "int" || gb == "uint" || gb == "string") {
+            return "Convert explicitly with `tofloat(" + want + ", value)`.";
+        }
+        if wb == "bool" {
+            return "Write an explicit comparison (e.g. `value != 0`, `value != \"\"`, or `value != nil`).";
+        }
+        if wb == "char" && gb == "string" {
+            return "Index the string (e.g. `s[0]`) for a single `char`, or use single quotes like `'A'`.";
+        }
+        return "Convert it explicitly with `toint(...)`, `tofloat(...)`, `tostring(...)` or a checked `scast(" + want + ", value)`.";
     }
 
     // Bounded Levenshtein distance, used only for "did you mean" hints.

@@ -106,7 +106,7 @@ pub def Path : class {
             i = i + 1;
         }
         if has_slash {
-            real: string = Path.sh_out("readlink -f " + name);
+            real: string = Path.sh_out("readlink -f " + Path.shq(name));
             if real.bsize == 0 {
                 real = name;
             }
@@ -143,7 +143,7 @@ pub def Path : class {
                     }
                     cand: string = exp + "/" + name;
                     if Path.exists(cand) {
-                        real: string = Path.sh_out("readlink -f " + cand);
+                        real: string = Path.sh_out("readlink -f " + Path.shq(cand));
                         if real.bsize == 0 {
                             real = cand;
                         }
@@ -218,6 +218,7 @@ pub def CompilerDriver : class {
     pub loaded_modules: hash<string, bool>;
     pub self_path: string;   // argv[0]: how this compiler was invoked
     pub treat_from_safe: bool;   // -tfs: suppress @from native-lib security warnings
+    pub aggressive_check: bool;  // --aggresive-checker / -agck: strict safety lints
     pub imports_fatal: bool;     // a use-import failed to resolve (python raises)
     pub deferred_parse_errors: vec<string>;  // parser diagnostics surfaced as typecheck errors (M5)
     pub emit_arena_only: bool;   // emit arena IR but link the GC runtime (self-host bridge)
@@ -614,7 +615,38 @@ pub def CompilerDriver : class {
         }
         if tip.bsize > 0 {
             show(pad, "= tip: ", tip);
+        } also this.default_parse_tip(msg).bsize > 0 {
+            show(pad, "= help: ", this.default_parse_tip(msg));
         }
+    }
+
+    pub fnc default_parse_tip(msg string) : string {
+        if this.msg_has(msg, "Unterminated string literal") { return "Close the string with \", or use a triple-quoted string for multi-line text."; }
+        if this.msg_has(msg, "Unterminated block comment") { return "Add */ to close the comment, or use // for a line comment."; }
+        if this.msg_has(msg, "Unterminated character literal") { return "Character literals use single quotes and exactly one character, e.g. 'A'."; }
+        if this.msg_has(msg, "Unexpected character") { return "Remove the stray character, or replace smart quotes with plain ASCII quotes."; }
+        if this.msg_has(msg, "NUL byte") { return "Leash strings are C strings; they cannot contain a NUL byte. Build the data another way."; }
+        if this.msg_has(msg, "byte-order mark") { return "Re-save the file as UTF-8 without BOM."; }
+        if this.msg_has(msg, "Invalid numeric literal") { return "Check the number format (decimal, 0x hex, 0b binary, 0o octal, or a float like 1.5e2)."; }
+        if this.msg_has(msg, "expected declaration") { return "Top-level code must be a declaration (`fnc`, `def`, `class`, `struct`, `enum`, `union`, `use`) or a global."; }
+        return "";
+    }
+
+    pub fnc msg_has(msg string, needle string) : bool {
+        if needle.bsize == 0 { return true; }
+        if needle.bsize > msg.bsize { return false; }
+        i: int = 0;
+        while i <= msg.bsize - needle.bsize {
+            ok: bool = true;
+            j: int = 0;
+            while j < needle.bsize {
+                if msg[i + j] != needle[j] { ok = false; stop; }
+                j = j + 1;
+            }
+            if ok { return true; }
+            i = i + 1;
+        }
+        return false;
     }
 
     pub fnc print_sec_warning(msg string, tip string, src string, line_no int, col int) : void {
@@ -941,7 +973,17 @@ pub def CompilerDriver : class {
         if verbose { show("[verbose] reading ", input_file); }
         source: string = this.read_file_string(input_file);
         if source.bsize == 0 {
-            if verbose { show("[verbose] empty or unreadable source — aborting"); }
+            // read_file_string already reported a real open failure.
+            if !Path.exists(input_file) {
+                if verbose { show("[verbose] unreadable source — aborting"); }
+                return 1;
+            }
+            show("error: '" + input_file + "' is empty.");
+            show("  why: There is no Leash code to compile yet.");
+            show("  help: Start with a `main` function. Leash runs `main` first.");
+            show("  example: fnc main() \{");
+            show("             show(\"hello\");");
+            show("           \}");
             return 1;
         }
 
@@ -982,6 +1024,19 @@ pub def CompilerDriver : class {
             // are often incomplete, and the doc-test suite checks the
             // declarations inside such fragments.
             show("error: ", tostring(parser.parse_errs), " parse error(s) in '", input_file, "' (see above); not emitting output");
+            show("  help: Fix the first parse error above, then re-run. Leash stops before codegen when syntax is ambiguous.");
+            return 1;
+        }
+        if parser.parse_errs == 0 && prog.funcs.size == 0 && prog.structs.size == 0 && prog.classes.size == 0 &&
+           prog.globals.size == 0 && prog.imports.size == 0 && prog.enums.size == 0 && prog.unions.size == 0 &&
+           prog.type_alias_defs.size == 0 && prog.restricted_types.size == 0 && prog.macro_defs.size == 0 &&
+           prog.templates.size == 0 {
+            show("error: '" + input_file + "' does not contain any Leash code.");
+            show("  why: The file only has comments or whitespace, so there is nothing to compile.");
+            show("  help: Add a `main` function for a program, or declarations for a library.");
+            show("  example: fnc main() \{");
+            show("             show(\"hello\");");
+            show("           \}");
             return 1;
         }
         if verbose {
@@ -1044,10 +1099,11 @@ pub def CompilerDriver : class {
             // editor never sees the diagnostics that matter most in the
             // default memory layout. The audit is pure analysis, so run it
             // here without emitting LLVM IR.
-            if arena {
+            if arena || this.aggressive_check {
                 audit_cg: CodeGen = CodeGen.make(tc);
-                audit_cg.arena = true;
+                audit_cg.arena = arena;
                 audit_cg.main_file = this.realpath_str(input_file);
+                audit_cg.warnings_as_errors = warn_err;
                 foreach _, af in<vector> prog.funcs {
                     if af.is_external { audit_cg.native_funcs.push(af.name, true); }
                     if af.is_worker { audit_cg.has_workers = true; }
@@ -1057,18 +1113,30 @@ pub def CompilerDriver : class {
                         if am.is_worker { audit_cg.has_workers = true; }
                     }
                 }
-                audit_cg.ar_audit_program(prog);
-                audit_cg.nil_audit_program(prog);
-                if audit_cg.arena_audit_errors > 0 || audit_cg.nil_audit_errors > 0 {
+                if arena {
+                    audit_cg.ar_audit_program(prog);
+                    audit_cg.nil_audit_program(prog);
+                }
+                if this.aggressive_check {
+                    audit_cg.agck_audit_program(prog);
+                }
+                if audit_cg.arena_audit_errors > 0 || audit_cg.nil_audit_errors > 0 || (warn_err && audit_cg.agck_warns > 0) {
                     return 1;
                 }
             }
             if tc.errors.size == 0 {
+                if parser.parse_errs > 0 {
+                    show("[leash] Type-check found no type errors, but ", tostring(parser.parse_errs), " parse error(s) were reported above.");
+                    return 1;
+                }
                 show("[leash] Type-check OK");
                 return 0;
             }
             foreach _, e in<vector> tc.errors {
                 show("error: ", e);
+            }
+            if parser.parse_errs > 0 {
+                show("[leash] Also reported ", tostring(parser.parse_errs), " parse error(s) above.");
             }
             return 1;
         }
@@ -1115,6 +1183,12 @@ pub def CompilerDriver : class {
         cg.bridge_host = this.emit_arena_only;
         cg.warnings_as_errors = warn_err;
         cg.opt_level = opt_level;
+        if this.aggressive_check {
+            cg.agck_audit_program(prog);
+            if warn_err && cg.agck_warns > 0 {
+                return 1;
+            }
+        }
         // Library outputs omit the @main wrapper (a consumer linking its
         // own main would otherwise get a duplicate symbol).
         cg.is_lib = output_type == "dynamic" || output_type == "static";
@@ -1122,12 +1196,15 @@ pub def CompilerDriver : class {
         // not always ship the matching LLVM linker plugin, and a failed
         // LTO link would make O3/O4 unusable there.
         is_native_tgt: bool = target_name.bsize == 0 || target_name == "linux64" || target_name == "linux32";
-        // O3/O4 need the line vector for recursive-call unrolling; every
-        // other level streams IR straight to disk to keep a 400k-line IR
-        // out of memory.
-        ir_stream: bool = !(is_native_tgt && (opt_level == "3" || opt_level == "4"));
+        // Stream IR straight to disk for ALL levels, including O3/O4
+        // (recursive-call unrolling now runs per-function during streaming,
+        // keeping peak RSS tiny and avoiding copying the whole module).
+        ir_stream: bool = true;
         stream_ir: string = "";
         if ir_stream {
+            if is_native_tgt && (opt_level == "3" || opt_level == "4") {
+                cg.stream_unroll_depth = 4;
+            }
             stream_ir = this.temp_dir() + "/leashc_stream_" + tostring(this.fnv_str(input_file)) + ".ll";
             body_tmp: string = stream_ir + ".body";
             f_out: File = File.open(stream_ir, "w");
@@ -1139,11 +1216,12 @@ pub def CompilerDriver : class {
                 cg.out_path = stream_ir;
             } else {
                 ir_stream = false;
+                cg.stream_unroll_depth = 0;
                 if f_out != null { f_out.close(); }
                 if f_body != null { f_body.close(); }
             }
         }
-        cache_ok: bool = ir_stream && opt_level != "4" && prog.imports.size == 0 && this.extra_import_dirs.size == 0;
+        cache_ok: bool = ir_stream && prog.imports.size == 0 && this.extra_import_dirs.size == 0;
         cache_dir: string = this.home_dir() + "/.leash/ircache";
         cache_key: string = "";
         cache_ir: string = "";
@@ -1168,16 +1246,24 @@ pub def CompilerDriver : class {
                 meta: string = mf == null ? "" : mf.read();
                 if mf != null { mf.close(); }
                 sep: int = -1;
+                sep2: int = -1;
                 mi: int = 0;
                 while mi < meta.bsize {
-                    if meta[mi] == '|' { sep = mi; stop; }
+                    if meta[mi] == '|' {
+                        if sep < 0 { sep = mi; }
+                        also sep2 < 0 { sep2 = mi; stop; }
+                    }
                     mi = mi + 1;
                 }
                 head: string = sep < 0 ? meta : this.str_slice(meta, 0, sep);
                 if head == "1" || head == "0" {
                     cg.has_entry = head == "1";
                     if sep >= 0 {
-                        cg.ir_hash = toint(int, this.str_slice(meta, sep + 1, meta.bsize));
+                        h_end: int = sep2 >= 0 ? sep2 : meta.bsize;
+                        cg.ir_hash = toint(int, this.str_slice(meta, sep + 1, h_end));
+                    }
+                    if sep2 >= 0 {
+                        cg.fp_ops_count = toint(int, this.str_slice(meta, sep2 + 1, meta.bsize));
                     }
                     if this.exec_code("cp " + Path.shq(cache_ir) + " " + Path.shq(stream_ir)) == "0" {
                         cache_hit = true;
@@ -1196,20 +1282,15 @@ pub def CompilerDriver : class {
             if this.exec_code("cp " + Path.shq(stream_ir) + " " + Path.shq(cache_ir)) == "0" {
                 mf: File = File.open(cache_meta, "w");
                 if mf != null {
-                    mf.write((cg.has_entry ? "1|" : "0|") + tostring(cg.ir_hash));
+                    mf.write((cg.has_entry ? "1|" : "0|") + tostring(cg.ir_hash) + "|" + tostring(cg.fp_ops_count));
                     mf.close();
                 }
             }
         }
-        // Recursive-call unrolling (see CodeGen.unroll_recursive_ir).
-        // Only native O3/O4 use LTO, which is what lets LLVM inline the
-        // alwaysinline clone cycle; applying the pass without LTO would
-        // only grow the IR. Depth 8 gives O4 a bigger unroll than O3.
-        if is_native_tgt && opt_level == "3" {
+        // Fallback recursive-call unrolling when IR streaming is unavailable.
+        if !ir_stream && is_native_tgt && opt_level == "3" {
             ir_lines = cg.unroll_recursive_ir(ir_lines, 4, 96);
-        } also is_native_tgt && opt_level == "4" {
-            // Keep O4's size promise: cloning depth 4 already gives LTO
-            // its inlining chain; depth 8 bloats code without requiring it.
+        } also !ir_stream && is_native_tgt && opt_level == "4" {
             ir_lines = cg.unroll_recursive_ir(ir_lines, 4, 96);
         }
         if cg.arena_audit_errors > 0 {
@@ -1222,7 +1303,12 @@ pub def CompilerDriver : class {
         }
         if verbose { show("[verbose] generated ", tostring(ir_stream ? cg.ir_lines_count : ir_lines.size), " IR lines"); }
         if output_type == "" && !emit_llvm && !check_mode && !cg.has_entry {
-            show("error: no entry point: '", input_file, "' defines no 'main' function (build a library with to-dynamic/to-static, or add 'fnc main')");
+            show("error: no entry point: '", input_file, "' defines no 'main' function.");
+            show("  why: `leash run` and normal builds need a starting function named `main`.");
+            show("  help: Add `fnc main() \{ ... \}` for a program, or compile as a library with `to-dynamic` / `to-static`.");
+            show("  example: fnc main() \{");
+            show("             show(\"hello\");");
+            show("           \}");
             return 1;
         }
 
@@ -1332,12 +1418,7 @@ pub def CompilerDriver : class {
                 // end up smaller than O3. (Contract: tests/test_opt_scale.py)
                 fp_ops: int = 0;
                 if ir_stream {
-                    fp_count: string = this.exec_out("grep -c -E ' f(add|mul|sub|div) ' " + Path.shq(stream_ir));
-                    fi: int = 0;
-                    while fi < fp_count.bsize && fp_count[fi] >= '0' && fp_count[fi] <= '9' {
-                        fp_ops = fp_ops * 10 + (fp_count[fi] - '0');
-                        fi = fi + 1;
-                    }
+                    fp_ops = cg.fp_ops_count;
                 } else {
                     fp_ops = this.count_fp_ops(ir_lines);
                 }
@@ -1346,8 +1427,20 @@ pub def CompilerDriver : class {
                 opt_flag = "-O2";
             }
         }
-        also opt_level == "s" { opt_flag = "-Os"; }
-        also opt_level == "z" { opt_flag = "-Oz"; }
+        also opt_level == "s" {
+            if is_native_tgt && output_type == "" {
+                opt_flag = "-Os -fno-unwind-tables -fno-asynchronous-unwind-tables";
+            } else {
+                opt_flag = "-Os";
+            }
+        }
+        also opt_level == "z" {
+            if is_native_tgt && output_type == "" {
+                opt_flag = "-Oz -fno-unwind-tables -fno-asynchronous-unwind-tables";
+            } else {
+                opt_flag = "-Oz";
+            }
+        }
         lib_flags: string = "";
         foreach _, lib in<vector> extra_libs {
             if !Path.safe_name(lib) {
@@ -1490,8 +1583,9 @@ pub def CompilerDriver : class {
                                  "-Wl,--strip-all\n" +
                                  "-Wl,--build-id=none\n" +
                                  "-Wl,-O1\n" +
-                                 "-Wl,--hash-style=gnu\n";
-        link_flags_inline: string = "-no-pie -Wl,--gc-sections -Wl,--strip-all -Wl,--build-id=none -Wl,-O1 -Wl,--hash-style=gnu";
+                                 "-Wl,--hash-style=gnu\n" +
+                                 "-Wl,--as-needed\n";
+        link_flags_inline: string = "-no-pie -Wl,--gc-sections -Wl,--strip-all -Wl,--build-id=none -Wl,-O1 -Wl,--hash-style=gnu -Wl,--as-needed";
         tail_flags: string = " -pthread -lm -ldl";
         // Smaller native O3/O4 + size-mode binaries: when LLD is installed,
         // use safe identical-code folding. Not default at O2; falls back
@@ -1616,6 +1710,12 @@ pub def CompilerDriver : class {
             // out of C frames; setjmp-for-register-spilling is unaffected.
             if is_native_tgt { rt_opt = "-O3 -flto=thin -fno-unwind-tables -fno-asynchronous-unwind-tables"; } else { rt_opt = "-O3"; }
         }
+        if opt_level == "s" {
+            if is_native_tgt && output_type == "" { rt_opt = "-Os -flto=thin -fno-unwind-tables -fno-asynchronous-unwind-tables"; } else { rt_opt = "-Os"; }
+        }
+        if opt_level == "z" {
+            if is_native_tgt && output_type == "" { rt_opt = "-Oz -flto=thin -fno-unwind-tables -fno-asynchronous-unwind-tables"; } else { rt_opt = "-Oz"; }
+        }
         rsp_rt: string = rsp_dir + "/ccrt_" + tostring(this.fnv_str("rt|" + cc_bin + "|" + cc_flags + "|" + rt_extra + "|" + rt_opt)) + ".rsp";
         f_rt_rsp: File = File.open(rsp_rt, "w");
         if f_rt_rsp != null {
@@ -1629,7 +1729,7 @@ pub def CompilerDriver : class {
             // Key on (mtime, size, flags): a runtime-flag change must
             // invalidate the cached object or --gc-sections finds no
             // function sections to strip (Python does the same).
-            gc_tag: string = this.exec_out("stat -c '%s_%Y' " + gc_path) + "|" + rt_opt + "|fsections|" + cc_flags + "|" + rt_extra;
+            gc_tag: string = this.exec_out("stat -c '%s_%Y' " + Path.shq(gc_path)) + "|" + rt_opt + "|fsections|" + cc_flags + "|" + rt_extra;
             rt_gc: string = cache_dir + "/rt" + tostring(this.fnv_str(gc_tag)) + "_gc.o";
             if !this.file_exists(rt_gc) {
                 if verbose { show("[verbose] compiling runtime gc.c"); }
@@ -1650,7 +1750,7 @@ pub def CompilerDriver : class {
             runtime_objs = rt_gc;
 
             if stubs_path.bsize > 0 {
-                stubs_tag: string = this.exec_out("stat -c '%s_%Y' " + stubs_path) + "|" + rt_opt + "|fsections|" + cc_flags + "|" + rt_extra;
+                stubs_tag: string = this.exec_out("stat -c '%s_%Y' " + Path.shq(stubs_path)) + "|" + rt_opt + "|fsections|" + cc_flags + "|" + rt_extra;
                 rt_stubs: string = cache_dir + "/rt" + tostring(this.fnv_str(stubs_tag)) + "_stubs.o";
                 if !this.file_exists(rt_stubs) {
                     tmp_stubs: string = rt_stubs + ".tmp";
@@ -1703,6 +1803,7 @@ pub def CompilerDriver : class {
                     ec_obj: string = this.exec_code(Path.shq(cc_bin) + " " + Path.shq(temp_ll) + " -c -o " + Path.shq(tmp_obj) + " @" + Path.shq(rsp_obj));
                     if ec_obj != "0" {
                         show("error: clang IR compilation failed");
+                        show("  help: Re-run with `--verbose` to inspect the clang command and make sure clang is installed.");
                         return 1;
                     }
                     if File.rename(tmp_obj, obj_path) != 0 {
@@ -1714,6 +1815,7 @@ pub def CompilerDriver : class {
                     ec_obj2: string = this.exec_code(Path.shq(cc_bin) + " " + Path.shq(temp_ll) + " -c -o " + Path.shq(tmp_obj2) + " " + opt_flag + " " + cc_flags + " " + pic_flag);
                     if ec_obj2 != "0" {
                         show("error: clang IR compilation failed");
+                        show("  help: Re-run with `--verbose` to inspect the clang command and make sure clang is installed.");
                         return 1;
                     }
                     if File.rename(tmp_obj2, obj_path) != 0 {
@@ -1725,16 +1827,18 @@ pub def CompilerDriver : class {
         } else {
             // Cold path, no usable cache dir: compile + link in one go
             temp_ll: string = ir_stream ? stream_ir : this.temp_dir() + "/leashc_" + Path.basename(out_bin) + ".ll";
-            f_tmp: File = ir_stream ? null : File.open(temp_ll, "w");
-            if f_tmp == null {
-                show("error: cannot write to '", temp_ll, "'");
-                return 1;
+            if !ir_stream {
+                f_tmp: File = File.open(temp_ll, "w");
+                if f_tmp == null {
+                    show("error: cannot write to '", temp_ll, "'");
+                    return 1;
+                }
+                foreach _, ir_ln2 in<vector> ir_lines {
+                    f_tmp.write(ir_ln2);
+                    f_tmp.write("\n");
+                }
+                f_tmp.close();
             }
-            foreach _, ir_ln2 in<vector> ir_lines {
-                f_tmp.write(ir_ln2);
-                f_tmp.write("\n");
-            }
-            f_tmp.close();
             if output_type == "dynamic" || output_type == "static" {
                 // Cold-path libraries: PIC object first, then shared/ar.
                 cold_pic: string = "-fPIC";
@@ -1742,6 +1846,7 @@ pub def CompilerDriver : class {
                 ec_cobj: string = this.exec_code(Path.shq(cc_bin) + " " + Path.shq(temp_ll) + " -c -o " + Path.shq(cold_obj) + " " + opt_flag + " " + cc_flags + " " + cold_pic);
                 if ec_cobj != "0" {
                     show("error: clang IR compilation failed");
+                    show("  help: Re-run with `--verbose` to inspect the clang command and make sure clang is installed.");
                     return 1;
                 }
                 if output_type == "dynamic" {
@@ -1750,12 +1855,12 @@ pub def CompilerDriver : class {
                     // the consumer, like the cached path above).
                     cold_rt: string = "";
                     if target_name == "win64" {
-                        cold_rt = gc_path;
+                        cold_rt = Path.shq(gc_path);
                         if stubs_path.bsize > 0 {
-                            cold_rt = cold_rt + " " + stubs_path;
+                            cold_rt = cold_rt + " " + Path.shq(stubs_path);
                         }
                     }
-                    ec_cd: string = this.exec_code(Path.shq(cc_bin) + " " + Path.shq(cold_obj) + " " + Path.shq(cold_rt) + " -shared -o " + Path.shq(out_bin) + " " + opt_flag + " " + cc_flags + " " + lib_flags);
+                    ec_cd: string = this.exec_code(Path.shq(cc_bin) + " " + Path.shq(cold_obj) + " " + cold_rt + " -shared -o " + Path.shq(out_bin) + " " + opt_flag + " " + cc_flags + " " + lib_flags);
                     if ec_cd != "0" {
                         show("error: clang shared-library link failed");
                         return 1;
@@ -1775,21 +1880,24 @@ pub def CompilerDriver : class {
                 return 0;
             }
             rt_files_cold: string = gc_path;
+            rt_files_cold_q: string = Path.shq(gc_path);
             if stubs_path.bsize > 0 {
                 rt_files_cold = rt_files_cold + " " + stubs_path;
+                rt_files_cold_q = rt_files_cold_q + " " + Path.shq(stubs_path);
             }
             rsp_cold: string = this.temp_dir() + "/leashc_" + Path.basename(out_bin) + ".rsp";
             f_rc: File = File.open(rsp_cold, "w");
-            clang_cmd: string = Path.shq(cc_bin) + " " + Path.shq(temp_ll) + " " + rt_files_cold + " -o " + Path.shq(out_bin) + " " + opt_flag + " " + cc_flags + link_flags_inline + tail_flags + lib_flags;
+            clang_cmd: string = Path.shq(cc_bin) + " " + Path.shq(temp_ll) + " " + rt_files_cold_q + " -o " + Path.shq(out_bin) + " " + opt_flag + " " + cc_flags + " " + link_flags_inline + tail_flags + lib_flags;
             if f_rc != null {
                 f_rc.write(link_rsp_flags);
                 f_rc.write(lib_flags + "\n");
                 f_rc.close();
-                clang_cmd = Path.shq(cc_bin) + " " + Path.shq(temp_ll) + " " + rt_files_cold + " @" + Path.shq(rsp_cold) + " -o " + Path.shq(out_bin) + " " + opt_flag + " " + cc_flags + tail_flags;
+                clang_cmd = Path.shq(cc_bin) + " " + Path.shq(temp_ll) + " " + rt_files_cold_q + " @" + Path.shq(rsp_cold) + " -o " + Path.shq(out_bin) + " " + opt_flag + " " + cc_flags + tail_flags;
             }
             ec_cold: string = this.exec_code(clang_cmd);
             if ec_cold != "0" {
                 show("error: clang compilation failed");
+                show("  help: Re-run with `--verbose` to inspect the clang command and verify clang and any `-l` libraries are installed.");
                 return 1;
             }
             if !run_mode {
@@ -1854,6 +1962,7 @@ pub def CompilerDriver : class {
             ec_dyn: string = this.exec_code(dyn_cmd);
             if ec_dyn != "0" {
                 show("error: clang shared-library link failed");
+                show("  help: Re-run with `--verbose` and check that clang and any `-l` libraries are installed.");
                 return 1;
             }
             if !run_mode {
@@ -1891,6 +2000,7 @@ pub def CompilerDriver : class {
         ec_link: string = this.exec_code(link_cmd);
         if ec_link != "0" {
             show("error: clang link failed");
+            show("  help: Re-run with `--verbose` to inspect the link command and verify any `-l` libraries or native symbols exist.");
             return 1;
         }
 

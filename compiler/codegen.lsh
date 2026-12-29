@@ -17,6 +17,9 @@ pub def CodeGen : class {
     pub arena_audit_warns: int;
     pub arena_audit_errors: int;
     pub nil_audit_errors: int;
+    pub agck_warns: int;
+    pub var_nil_ptrs: hash<string, string>;
+    pub non_nil_vars: hash<string, bool>;
     pub ar_source_line_cache: hash<string, vec<string>>;
     pub has_entry: bool;  // an entry point exists (top-level or class
                           // static main): executables require one, libraries
@@ -80,6 +83,19 @@ pub def CodeGen : class {
     pub out_path: string;
     pub ir_hash: int;
     pub ir_lines_count: int;
+    pub fp_ops_count: int;
+    pub stream_unroll_depth: int;
+    pub stream_fn_buf: vec<string>;
+    pub stream_fn_active: bool;
+    pub uses_rand: bool;
+    pub uses_timepass: bool;
+    pub uses_showb: bool;
+    pub uses_spawn: bool;
+    pub ar_cur_fn_body: vec<Stmt>;
+    pub ar_hoisted_vecs: hash<string, string>;
+    pub ar_hoisted_vec_data: hash<string, string>;
+    pub ar_hoisted_vec_size: hash<string, string>;
+    pub ar_fresh_vecs: hash<string, bool>;
     pub str_constants: vec<string>;
     pub str_pool: hash<string, string>;
     pub type_cache2: hash<string, string>;   // memoized complex llvm_type spellings
@@ -142,6 +158,12 @@ pub def CodeGen : class {
         empty_shn: vec<string>;
         empty_shp: vec<string>;
         empty_shpt: vec<string>;
+        empty_sfbuf: vec<string>;
+        empty_cfnb: vec<Stmt>;
+        empty_hv: hash<string, string>;
+        empty_hvd: hash<string, string>;
+        empty_hvs: hash<string, string>;
+        empty_fv: hash<string, bool>;
         cg: CodeGen = CodeGen {
             ar_te_entries: empty_te,
             ar_te_pool: empty_tep,
@@ -155,6 +177,19 @@ pub def CodeGen : class {
             out_path: "",
             ir_hash: -2128831035,
             ir_lines_count: 0,
+            fp_ops_count: 0,
+            stream_unroll_depth: 0,
+            stream_fn_buf: empty_sfbuf,
+            stream_fn_active: false,
+            uses_rand: false,
+            uses_timepass: false,
+            uses_showb: false,
+            uses_spawn: false,
+            ar_cur_fn_body: empty_cfnb,
+            ar_hoisted_vecs: empty_hv,
+            ar_hoisted_vec_data: empty_hvd,
+            ar_hoisted_vec_size: empty_hvs,
+            ar_fresh_vecs: empty_fv,
             str_counter: 0,
             reg_counter: 1,
             label_counter: 1,
@@ -234,13 +269,107 @@ pub def CodeGen : class {
         }
     }
 
-    pub fnc emit(line string) : void {
+    pub fnc emit_raw_line(line string) : void {
         this.ir_lines_count = this.ir_lines_count + 1;
         this.hash_ir_line(line);
+        if this.opt_level == "4" && this.stream_unroll_depth > 0 {
+            if this.str_index_of(line, " fadd ") >= 0 ||
+               this.str_index_of(line, " fmul ") >= 0 ||
+               this.str_index_of(line, " fsub ") >= 0 ||
+               this.str_index_of(line, " fdiv ") >= 0 {
+                this.fp_ops_count = this.fp_ops_count + 1;
+            }
+        }
+        this.body_file.write(line);
+        this.body_file.write("\n");
+    }
+
+    pub fnc stream_flush_fn(emit_unroll bool, tail_line string) : void {
+        if this.stream_fn_buf.size == 0 {
+            this.stream_fn_active = false;
+            if tail_line.bsize > 0 { this.emit_raw_line(tail_line); }
+            return;
+        }
+        if emit_unroll && this.stream_unroll_depth > 0 {
+            nm: string = this.ir_define_name(this.stream_fn_buf[0]);
+            if nm.bsize > 0 && this.ir_has_self_call(this.stream_fn_buf, 1, this.stream_fn_buf.size, nm) {
+                header: string = this.stream_fn_buf[0];
+                depth: int = this.stream_unroll_depth;
+                this.emit_raw_line(this.ir_add_alwaysinline(header));
+                bi: int = 1;
+                while bi < this.stream_fn_buf.size {
+                    this.emit_raw_line(this.ir_replace_calls(this.stream_fn_buf[bi], nm, nm + "__leash_ru1"));
+                    bi = bi + 1;
+                }
+                this.emit_raw_line("}");
+                j: int = 1;
+                while j <= depth {
+                    suf: string = "__leash_ru" + tostring(j);
+                    h: string = this.ir_replace_calls(header, nm, nm + suf);
+                    h = this.ir_rename_locals(h, suf);
+                    this.emit_raw_line(this.ir_add_alwaysinline(h));
+                    bi = 1;
+                    while bi < this.stream_fn_buf.size {
+                        cl: string = this.ir_rename_locals(this.stream_fn_buf[bi], suf);
+                        cl = this.ir_rename_label(cl, suf);
+                        if j < depth {
+                            cl = this.ir_replace_calls(cl, nm, nm + "__leash_ru" + tostring(j + 1));
+                        } else {
+                            cl = this.ir_replace_calls(cl, nm, nm);
+                        }
+                        this.emit_raw_line(cl);
+                        bi = bi + 1;
+                    }
+                    this.emit_raw_line("}");
+                    j = j + 1;
+                }
+                empty_b: vec<string>;
+                this.stream_fn_buf = empty_b;
+                this.stream_fn_active = false;
+                return;
+            }
+        }
+        fi: int = 0;
+        while fi < this.stream_fn_buf.size {
+            this.emit_raw_line(this.stream_fn_buf[fi]);
+            fi = fi + 1;
+        }
+        empty_b2: vec<string>;
+        this.stream_fn_buf = empty_b2;
+        this.stream_fn_active = false;
+        if tail_line.bsize > 0 { this.emit_raw_line(tail_line); }
+    }
+
+    pub fnc emit(line string) : void {
         if this.body_file != null {
-            this.body_file.write(line);
-            this.body_file.write("\n");
+            if this.stream_unroll_depth > 0 {
+                if this.stream_fn_active {
+                    if line == "}" || line == "}\n" {
+                        this.stream_flush_fn(true, line);
+                        return;
+                    }
+                    if this.tp_has_prefix(line, "define ") {
+                        this.stream_flush_fn(false, "");
+                        this.stream_fn_active = true;
+                        this.stream_fn_buf.pushb(line);
+                        return;
+                    }
+                    this.stream_fn_buf.pushb(line);
+                    if this.stream_fn_buf.size > 97 {
+                        this.stream_flush_fn(false, "");
+                    }
+                    return;
+                }
+                if this.tp_has_prefix(line, "define ") {
+                    this.stream_fn_active = true;
+                    this.stream_fn_buf.pushb(line);
+                    return;
+                }
+            }
+            this.emit_raw_line(line);
         } else {
+            this.ir_lines_count = this.ir_lines_count + 1;
+            this.hash_ir_line(line);
             this.lines.pushb(line);
         }
     }
@@ -484,6 +613,16 @@ pub def CodeGen : class {
         this.ar_loop_inner = empty_i2;
         empty_esc2: hash<string, bool>;
         this.ar_escape = empty_esc2;
+        empty_hv2: hash<string, string>;
+        empty_hvd2: hash<string, string>;
+        empty_hvs2: hash<string, string>;
+        empty_fv2: hash<string, bool>;
+        empty_cfnb2: vec<Stmt>;
+        this.ar_hoisted_vecs = empty_hv2;
+        this.ar_hoisted_vec_data = empty_hvd2;
+        this.ar_hoisted_vec_size = empty_hvs2;
+        this.ar_fresh_vecs = empty_fv2;
+        this.ar_cur_fn_body = empty_cfnb2;
         empty_r1: vec<string>;
         empty_r2: vec<string>;
         empty_r3: vec<string>;
@@ -2207,6 +2346,471 @@ pub def CodeGen : class {
         }
     }
 
+    pub fnc agck_warn(code string, msg string, src string, line int, why string, help string, example string) : void {
+        show("warning[", code, "]: ", msg);
+        if src.bsize > 0 && line > 0 {
+            show("  --> ", src, ":", tostring(line));
+            snippet: string = this.ar_read_source_line(src, line);
+            if snippet.bsize > 0 { show("   | ", snippet); }
+        }
+        if why.bsize > 0 { show("   = why: ", why); }
+        if help.bsize > 0 { show("   = help: ", help); }
+        if example.bsize > 0 { show("   = example:\n", example); }
+        this.agck_warns = this.agck_warns + 1;
+    }
+
+    pub fnc agck_fallible_kind(e Expr) : string {
+        if e == null { return ""; }
+        if e.kind == ExprKind.CALL {
+            if e.sval == "getint" || e.sval == "getfloat" || e.sval == "getstruct" || e.sval == "get" || e.sval == "getenv" {
+                return e.sval;
+            }
+        }
+        if e.kind == ExprKind.METHOD_CALL && e.left != null && e.left.kind == ExprKind.IDENT && e.left.sval == "File" && e.sval == "open" {
+            return "File.open";
+        }
+        return "";
+    }
+
+    pub fnc agck_cond_checks_nil(cond Expr, var_name string, eq_op string) : bool {
+        if cond == null { return false; }
+        if cond.kind == ExprKind.BINOP && cond.op == eq_op {
+            if cond.left != null && cond.left.kind == ExprKind.IDENT && cond.left.sval == var_name && cond.right != null && cond.right.kind == ExprKind.NIL {
+                return true;
+            }
+            if cond.right != null && cond.right.kind == ExprKind.IDENT && cond.right.sval == var_name && cond.left != null && cond.left.kind == ExprKind.NIL {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    pub fnc agck_cond_checks_nonempty(cond Expr, vec_name string) : bool {
+        if cond == null { return false; }
+        if cond.kind == ExprKind.BINOP && (cond.op == ">" || cond.op == "!=" || cond.op == ">=") {
+            if cond.left != null && cond.left.kind == ExprKind.MEMBER && cond.left.sval == "size" && cond.left.left != null && cond.left.left.kind == ExprKind.IDENT && cond.left.left.sval == vec_name {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    pub fnc agck_cond_checks_nonzero(cond Expr, dname string) : bool {
+        if cond == null { return false; }
+        if cond.kind == ExprKind.BINOP && (cond.op == "!=" || cond.op == ">" || cond.op == "<") {
+            if cond.left != null && cond.left.kind == ExprKind.IDENT && cond.left.sval == dname && cond.right != null && cond.right.kind == ExprKind.INT && cond.right.ival == 0 {
+                return true;
+            }
+            if cond.right != null && cond.right.kind == ExprKind.IDENT && cond.right.sval == dname && cond.left != null && cond.left.kind == ExprKind.INT && cond.left.ival == 0 {
+                return true;
+            }
+        }
+        if cond.kind == ExprKind.BINOP && cond.op == "&&" {
+            return this.agck_cond_checks_nonzero(cond.left, dname) || this.agck_cond_checks_nonzero(cond.right, dname);
+        }
+        return false;
+    }
+
+    pub fnc agck_block_exits(stmts vec<Stmt>) : bool {
+        foreach _, st in<vector> stmts {
+            if st.kind == StmtKind.RETURN || st.kind == StmtKind.STOP || st.kind == StmtKind.SKIP || st.kind == StmtKind.THROW {
+                return true;
+            }
+            if st.kind == StmtKind.EXPR && st.value != null && st.value.kind == ExprKind.CALL && st.value.sval == "exit" {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    pub fnc agck_clone_hb(src hash<string, bool>) : hash<string, bool> {
+        dst: hash<string, bool>;
+        foreach _, k in<vector> src.keys() { dst.push(k, src[k]); }
+        return dst;
+    }
+
+    pub fnc agck_clone_hs(src hash<string, string>) : hash<string, string> {
+        dst: hash<string, string>;
+        foreach _, k in<vector> src.keys() { dst.push(k, src[k]); }
+        return dst;
+    }
+
+    pub fnc agck_warn_fallible(vname string, fn_kind string, src string, line int) : void {
+        why: string = "If the operation fails, '" + fn_kind + "()' returns nil instead of a valid value. Using '" + vname + "' without checking for nil can print 'nil' or trigger a runtime error.";
+        help: string = "Add `if " + vname + " == nil \{ ... \}` immediately after calling '" + fn_kind + "()' to handle invalid input, EOF, or failure safely before using '" + vname + "'.";
+        ex: string = "        " + vname + " := " + fn_kind + "(...)\n        if " + vname + " == nil \{\n            show(\"Invalid input or failure.\")\n            return\n        \}";
+        if fn_kind == "getint" || fn_kind == "getfloat" {
+            why = "If the user enters non-numeric text, an out-of-range value, or EOF, '" + fn_kind + "()' returns nil instead of a silent 0. Using '" + vname + "' without checking can display 'nil' or abort on arithmetic.";
+            ex = "        " + vname + " := " + fn_kind + "(\"Enter a value: \")\n        if " + vname + " == nil \{\n            show(\"Please enter a valid number.\")\n            return\n        \}";
+        } also fn_kind == "getstruct" {
+            why = "If any field entered for '" + fn_kind + "()' is malformed or hits EOF, it returns nil instead of a half-initialized struct. Accessing fields on nil aborts at runtime.";
+        } also fn_kind == "File.open" {
+            why = "If the file does not exist or cannot be opened, 'File.open()' returns nil. Reading, writing, or closing a nil File handle fails or aborts.";
+            ex = "        " + vname + " := File.open(path, \"r\")\n        if " + vname + " == nil \{\n            show(\"Could not open file.\")\n            return\n        \}";
+        } also fn_kind == "getenv" {
+            why = "If the environment variable is not set, 'getenv()' returns nil.";
+        } also fn_kind == "get" {
+            why = "On EOF, 'get()' returns nil instead of an empty string.";
+        }
+        this.agck_warn("W_AGCK_UNCHECKED_FALLIBLE",
+            "Add an `if " + vname + " == nil` check before using '" + vname + "' (from '" + fn_kind + "()').",
+            src, line, why, help, ex);
+    }
+
+    pub fnc agck_audit_expr(e Expr, fallible hash<string, string>, nil_vars hash<string, bool>, guarded hash<string, bool>, nonempty hash<string, bool>, nonzero hash<string, bool>, bounded hash<string, bool>, src string, line int, is_top_decl bool) : void {
+        if e == null { return; }
+        if !is_top_decl {
+            fk: string = this.agck_fallible_kind(e);
+            if fk.bsize > 0 {
+                this.agck_warn("W_AGCK_UNCHECKED_FALLIBLE",
+                    "Unchecked result of '" + fk + "()' used directly (may be nil on invalid input, EOF, or failure).",
+                    src, line,
+                    "Calling '" + fk + "()' without storing and checking `if v == nil` prevents handling bad input or errors gracefully.",
+                    "Bind the result to a variable and guard it with `if v == nil \{ ... \}` before using it.",
+                    "        val := " + fk + "(...)\n        if val == nil \{ return; \}");
+                return;
+            }
+        }
+        if e.kind == ExprKind.IDENT {
+            if fallible.isin(e.sval) && !guarded.isin(e.sval) {
+                this.agck_warn_fallible(e.sval, fallible[e.sval], src, line);
+                guarded.push(e.sval, true);
+            }
+            return;
+        }
+        if e.kind == ExprKind.BINOP {
+            if (e.op == "==" || e.op == "!=") && ((e.right != null && e.right.kind == ExprKind.NIL) || (e.left != null && e.left.kind == ExprKind.NIL)) {
+                return;
+            }
+            if (e.op == "/" || e.op == "%") && e.right != null {
+                if e.right.kind == ExprKind.IDENT && !nonzero.isin(e.right.sval) {
+                    this.agck_warn("W_AGCK_UNCHECKED_DIV",
+                        "Division/modulo by variable '" + e.right.sval + "' without a visible `!= 0` check.",
+                        src, line,
+                        "If '" + e.right.sval + "' is 0 (or -1 with signed MIN), the program aborts at runtime.",
+                        "Guard with `if " + e.right.sval + " != 0 \{ ... \}` before dividing.",
+                        "        if " + e.right.sval + " == 0 \{ return; \}");
+                }
+            }
+            this.agck_audit_expr(e.left, fallible, nil_vars, guarded, nonempty, nonzero, bounded, src, line, false);
+            this.agck_audit_expr(e.right, fallible, nil_vars, guarded, nonempty, nonzero, bounded, src, line, false);
+            return;
+        }
+        if e.kind == ExprKind.MEMBER && e.left != null && e.left.kind == ExprKind.IDENT {
+            if nil_vars.isin(e.left.sval) && !guarded.isin(e.left.sval) {
+                this.agck_warn("W_AGCK_UNCHECKED_NIL_DEREF",
+                    "Member access '." + e.sval + "' on '" + e.left.sval + "', which was assigned nil and not checked.",
+                    src, line,
+                    "Accessing a field on nil causes a runtime error.",
+                    "Check `if " + e.left.sval + " != nil` or assign a non-nil value before accessing '." + e.sval + "'.",
+                    "");
+                guarded.push(e.left.sval, true);
+            }
+        }
+        if e.kind == ExprKind.METHOD_CALL {
+            if e.left != null && e.left.kind == ExprKind.IDENT {
+                vn: string = e.left.sval;
+                if nil_vars.isin(vn) && !guarded.isin(vn) {
+                    this.agck_warn("W_AGCK_UNCHECKED_NIL_DEREF",
+                        "Method call '." + e.sval + "()' on '" + vn + "', which may be nil.",
+                        src, line,
+                        "Calling a method on nil fails at runtime.",
+                        "Guard with `if " + vn + " != nil \{ ... \}` first.",
+                        "");
+                    guarded.push(vn, true);
+                }
+                if (e.sval == "popb" || e.sval == "popf") && !nonempty.isin(vn) {
+                    this.agck_warn("W_AGCK_UNCHECKED_POP",
+                        "Calling '" + vn + "." + e.sval + "()' without checking `" + vn + ".size > 0`.",
+                        src, line,
+                        "Popping from an empty vector aborts the program at runtime.",
+                        "Check `if " + vn + ".size > 0` before calling '" + e.sval + "()'.",
+                        "        if " + vn + ".size > 0 \{\n            item := " + vn + "." + e.sval + "()\n        \}");
+                }
+                if e.sval == "get" && e.args.size == 1 && e.args.get(0).kind == ExprKind.IDENT {
+                    idxn: string = e.args.get(0).sval;
+                    if !bounded.isin(idxn) {
+                        this.agck_warn("W_AGCK_UNCHECKED_INDEX",
+                            "Indexing '" + vn + ".get(" + idxn + ")' without a visible bounds check on '" + idxn + "'.",
+                            src, line,
+                            "An out-of-range index aborts the program at runtime.",
+                            "Verify `0 <= " + idxn + " && " + idxn + " < " + vn + ".size` (or iterate with `foreach`) before indexing.",
+                            "");
+                    }
+                }
+            }
+            this.agck_audit_expr(e.left, fallible, nil_vars, guarded, nonempty, nonzero, bounded, src, line, false);
+            foreach _, ma in<vector> e.args {
+                this.agck_audit_expr(ma, fallible, nil_vars, guarded, nonempty, nonzero, bounded, src, line, false);
+            }
+            return;
+        }
+        if e.kind == ExprKind.INDEX {
+            if e.left != null && e.left.kind == ExprKind.IDENT && e.right != null && e.right.kind == ExprKind.IDENT {
+                if !bounded.isin(e.right.sval) {
+                    this.agck_warn("W_AGCK_UNCHECKED_INDEX",
+                        "Indexing '" + e.left.sval + "[" + e.right.sval + "]' without a visible bounds check on '" + e.right.sval + "'.",
+                        src, line,
+                        "An out-of-range index aborts the program at runtime.",
+                        "Verify `" + e.right.sval + " >= 0 && " + e.right.sval + " < " + e.left.sval + ".size` (or `.bsize` for strings) before indexing.",
+                        "");
+                }
+            }
+            this.agck_audit_expr(e.left, fallible, nil_vars, guarded, nonempty, nonzero, bounded, src, line, false);
+            this.agck_audit_expr(e.right, fallible, nil_vars, guarded, nonempty, nonzero, bounded, src, line, false);
+            return;
+        }
+        if e.kind == ExprKind.CALL {
+            if e.sval == "toint" || e.sval == "tofloat" {
+                this.agck_warn("W_AGCK_UNSAFE_CAST",
+                    "Using '" + e.sval + "()' instead of checked 'scast()'.",
+                    src, line,
+                    "'" + e.sval + "()' can silently truncate, wrap, or lose precision on out-of-range/malformed inputs.",
+                    "Prefer `scast(TargetType, value)` when lossy conversions should be caught safely.",
+                    "        safe_val := scast(int, raw_val)");
+            }
+            if e.sval == "exec" && e.args.size > 0 && e.args.get(0).kind != ExprKind.STRING {
+                this.agck_warn("W_AGCK_EXEC_DYNAMIC",
+                    "Passing a dynamic command string to 'exec()'.",
+                    src, line,
+                    "Unescaped user or runtime input passed to a shell command can cause command injection or broken quoting.",
+                    "Use a fixed command string or shell-quote every dynamic argument with `Path.shq(...)`.",
+                    "");
+            }
+            foreach _, a in<vector> e.args {
+                this.agck_audit_expr(a, fallible, nil_vars, guarded, nonempty, nonzero, bounded, src, line, false);
+            }
+            return;
+        }
+        this.agck_audit_expr(e.left, fallible, nil_vars, guarded, nonempty, nonzero, bounded, src, line, false);
+        this.agck_audit_expr(e.right, fallible, nil_vars, guarded, nonempty, nonzero, bounded, src, line, false);
+        this.agck_audit_expr(e.cond, fallible, nil_vars, guarded, nonempty, nonzero, bounded, src, line, false);
+        foreach _, a2 in<vector> e.args {
+            this.agck_audit_expr(a2, fallible, nil_vars, guarded, nonempty, nonzero, bounded, src, line, false);
+        }
+    }
+
+    pub fnc agck_audit_stmts(stmts vec<Stmt>, fallible hash<string, string>, nil_vars hash<string, bool>, guarded hash<string, bool>, nonempty hash<string, bool>, nonzero hash<string, bool>, bounded hash<string, bool>, src string) : void {
+        foreach _, s in<vector> stmts {
+            if s == null { continue; }
+            if s.kind == StmtKind.VAR_DECL {
+                fk: string = this.agck_fallible_kind(s.value);
+                if fk.bsize > 0 {
+                    fallible.push(s.name, fk);
+                    if guarded.isin(s.name) { guarded.delete(s.name); }
+                } also s.value != null && s.value.kind == ExprKind.NIL {
+                    nil_vars.push(s.name, true);
+                    if guarded.isin(s.name) { guarded.delete(s.name); }
+                } else {
+                    if s.value != null {
+                        this.agck_audit_expr(s.value, fallible, nil_vars, guarded, nonempty, nonzero, bounded, src, s.line, false);
+                    }
+                    if fallible.isin(s.name) { fallible.delete(s.name); }
+                    if nil_vars.isin(s.name) { nil_vars.delete(s.name); }
+                }
+            } also s.kind == StmtKind.ASSIGN {
+                if s.target != null && s.target.kind == ExprKind.IDENT {
+                    fk2: string = this.agck_fallible_kind(s.value);
+                    if fk2.bsize > 0 {
+                        fallible.push(s.target.sval, fk2);
+                        if guarded.isin(s.target.sval) { guarded.delete(s.target.sval); }
+                    } also s.value != null && s.value.kind == ExprKind.NIL {
+                        nil_vars.push(s.target.sval, true);
+                        if guarded.isin(s.target.sval) { guarded.delete(s.target.sval); }
+                    } else {
+                        this.agck_audit_expr(s.value, fallible, nil_vars, guarded, nonempty, nonzero, bounded, src, s.line, false);
+                        if fallible.isin(s.target.sval) { fallible.delete(s.target.sval); }
+                        if nil_vars.isin(s.target.sval) { nil_vars.delete(s.target.sval); }
+                    }
+                } else {
+                    this.agck_audit_expr(s.value, fallible, nil_vars, guarded, nonempty, nonzero, bounded, src, s.line, false);
+                }
+            } also s.kind == StmtKind.SHOW {
+                foreach _, sa in<vector> s.args {
+                    this.agck_audit_expr(sa, fallible, nil_vars, guarded, nonempty, nonzero, bounded, src, s.line, false);
+                }
+            } also s.kind == StmtKind.RETURN {
+                if s.value != null {
+                    this.agck_audit_expr(s.value, fallible, nil_vars, guarded, nonempty, nonzero, bounded, src, s.line, false);
+                }
+            } also s.kind == StmtKind.EXPR {
+                this.agck_audit_expr(s.value, fallible, nil_vars, guarded, nonempty, nonzero, bounded, src, s.line, false);
+            } also s.kind == StmtKind.IF {
+                tg: hash<string, bool> = this.agck_clone_hb(guarded);
+                eg: hash<string, bool> = this.agck_clone_hb(guarded);
+                tne: hash<string, bool> = this.agck_clone_hb(nonempty);
+                tnz: hash<string, bool> = this.agck_clone_hb(nonzero);
+                tbd: hash<string, bool> = this.agck_clone_hb(bounded);
+                foreach _, fv in<vector> fallible.keys() {
+                    if this.agck_cond_checks_nil(s.cond, fv, "==") {
+                        eg.push(fv, true);
+                        if this.agck_block_exits(s.then_block) { guarded.push(fv, true); }
+                    }
+                    if this.agck_cond_checks_nil(s.cond, fv, "!=") {
+                        tg.push(fv, true);
+                        if this.agck_block_exits(s.else_block) { guarded.push(fv, true); }
+                    }
+                }
+                foreach _, nv in<vector> nil_vars.keys() {
+                    if this.agck_cond_checks_nil(s.cond, nv, "==") {
+                        eg.push(nv, true);
+                        if this.agck_block_exits(s.then_block) { guarded.push(nv, true); }
+                    }
+                    if this.agck_cond_checks_nil(s.cond, nv, "!=") {
+                        tg.push(nv, true);
+                        if this.agck_block_exits(s.else_block) { guarded.push(nv, true); }
+                    }
+                }
+                if s.cond != null && s.cond.kind == ExprKind.BINOP && s.cond.left != null && s.cond.left.kind == ExprKind.MEMBER && s.cond.left.sval == "size" && s.cond.left.left != null && s.cond.left.left.kind == ExprKind.IDENT {
+                    vnm: string = s.cond.left.left.sval;
+                    if this.agck_cond_checks_nonempty(s.cond, vnm) { tne.push(vnm, true); }
+                }
+                if s.cond != null && s.cond.kind == ExprKind.BINOP && (s.cond.op == "!=" || s.cond.op == ">" || s.cond.op == "<") {
+                    if s.cond.left != null && s.cond.left.kind == ExprKind.IDENT && s.cond.right != null && s.cond.right.kind == ExprKind.INT && s.cond.right.ival == 0 {
+                        tnz.push(s.cond.left.sval, true);
+                    }
+                    if s.cond.right != null && s.cond.right.kind == ExprKind.IDENT && s.cond.left != null && s.cond.left.kind == ExprKind.INT && s.cond.left.ival == 0 {
+                        tnz.push(s.cond.right.sval, true);
+                    }
+                }
+                if s.cond != null && s.cond.kind == ExprKind.BINOP && (s.cond.op == "<" || s.cond.op == "<=" || s.cond.op == ">" || s.cond.op == ">=") {
+                    if s.cond.left != null && s.cond.left.kind == ExprKind.IDENT { tbd.push(s.cond.left.sval, true); }
+                    if s.cond.right != null && s.cond.right.kind == ExprKind.IDENT { tbd.push(s.cond.right.sval, true); }
+                }
+                this.agck_audit_expr(s.cond, fallible, nil_vars, guarded, nonempty, nonzero, bounded, src, s.line, false);
+                tf: hash<string, string> = this.agck_clone_hs(fallible);
+                ef: hash<string, string> = this.agck_clone_hs(fallible);
+                tnv: hash<string, bool> = this.agck_clone_hb(nil_vars);
+                env: hash<string, bool> = this.agck_clone_hb(nil_vars);
+                this.agck_audit_stmts(s.then_block, tf, tnv, tg, tne, tnz, tbd, src);
+                this.agck_audit_stmts(s.else_block, ef, env, eg, nonempty, nonzero, bounded, src);
+            } also s.kind == StmtKind.WHILE || s.kind == StmtKind.FOR || s.kind == StmtKind.LOOP {
+                lbd: hash<string, bool> = this.agck_clone_hb(bounded);
+                lnz: hash<string, bool> = this.agck_clone_hb(nonzero);
+                if s.kind == StmtKind.FOR && s.for_init != null {
+                    oi: vec<Stmt>; oi.pushb(s.for_init);
+                    this.agck_audit_stmts(oi, fallible, nil_vars, guarded, nonempty, nonzero, lbd, src);
+                }
+                if s.cond != null && s.cond.kind == ExprKind.BINOP {
+                    if s.cond.left != null && s.cond.left.kind == ExprKind.IDENT {
+                        lbd.push(s.cond.left.sval, true);
+                        if this.agck_cond_checks_nonzero(s.cond, s.cond.left.sval) { lnz.push(s.cond.left.sval, true); }
+                    }
+                    if s.cond.right != null && s.cond.right.kind == ExprKind.IDENT {
+                        lbd.push(s.cond.right.sval, true);
+                    }
+                }
+                lf: hash<string, string> = this.agck_clone_hs(fallible);
+                lnv: hash<string, bool> = this.agck_clone_hb(nil_vars);
+                lg: hash<string, bool> = this.agck_clone_hb(guarded);
+                lne: hash<string, bool> = this.agck_clone_hb(nonempty);
+                this.agck_audit_stmts(s.body, lf, lnv, lg, lne, lnz, lbd, src);
+            } also s.kind == StmtKind.BLOCK {
+                this.agck_audit_stmts(s.body, fallible, nil_vars, guarded, nonempty, nonzero, bounded, src);
+            }
+        }
+    }
+
+    pub fnc agck_audit_program(prog Program) : void {
+        src: string = this.main_file;
+        if src.bsize == 0 { src = "<source>"; }
+        this.agck_warns = 0;
+        foreach _, f in<vector> prog.funcs {
+            if f.is_external { continue; }
+            if f.is_unsafe {
+                this.agck_warn("W_AGCK_UNSAFE_FN",
+                    "Function '" + f.name + "' is marked 'unsafe' (runtime safety checks disabled).",
+                    src, 1,
+                    "Inside an 'unsafe' function, bounds checks, division checks, and scast() checks are skipped.",
+                    "Keep 'unsafe' functions as small as possible and validate all inputs at the caller boundary.",
+                    "");
+            }
+            if f.is_nogc {
+                this.agck_warn("W_AGCK_UNSAFE_FN",
+                    "Function '" + f.name + "' is marked 'nogc' (manual memory management).",
+                    src, 1,
+                    "Automatic memory tracking is disabled inside 'nogc' functions, increasing leak/use-after-free risk.",
+                    "Prefer the default scoped arena or '--gc' unless manual allocation is strictly required.",
+                    "");
+            }
+            fa: hash<string, string>;
+            nv: hash<string, bool>;
+            gd: hash<string, bool>;
+            ne: hash<string, bool>;
+            nz: hash<string, bool>;
+            bd: hash<string, bool>;
+            this.agck_audit_stmts(f.body, fa, nv, gd, ne, nz, bd, src);
+        }
+        foreach _, c in<vector> prog.classes {
+            foreach _, m in<vector> c.methods {
+                fa2: hash<string, string>;
+                nv2: hash<string, bool>;
+                gd2: hash<string, bool>;
+                ne2: hash<string, bool>;
+                nz2: hash<string, bool>;
+                bd2: hash<string, bool>;
+                this.agck_audit_stmts(m.body, fa2, nv2, gd2, ne2, nz2, bd2, src);
+            }
+        }
+        if this.agck_warns == 0 {
+            show("[agck] 0 safety warnings — looks clean!");
+        } else {
+            show("[agck] ", tostring(this.agck_warns), " safety warning(s) found.");
+        }
+    }
+
+    pub fnc is_non_nil_type(t string) : bool {
+        return t.bsize > 1 && t[0] == '!';
+    }
+
+    pub fnc strip_non_nil(t string) : string {
+        if t.bsize > 1 && t[0] == '!' {
+            out: string = "";
+            i: int = 1;
+            while i < t.bsize { out = out + t[i]; i = i + 1; }
+            return out;
+        }
+        return t;
+    }
+
+    pub fnc is_nil_err_call(e Expr) : bool {
+        return e != null && e.kind == ExprKind.CALL && (e.sval == "getint" || e.sval == "getfloat");
+    }
+
+    pub fnc stmt_has_nil_err_assign(stmts vec<Stmt>, out hash<string, bool>) : void {
+        foreach _, s in<vector> stmts {
+            if s == null { continue; }
+            if s.kind == StmtKind.VAR_DECL && this.is_nil_err_call(s.value) {
+                out.push(s.name, true);
+            } also s.kind == StmtKind.ASSIGN && s.target != null && s.target.kind == ExprKind.IDENT && this.is_nil_err_call(s.value) {
+                out.push(s.target.sval, true);
+            } also s.kind == StmtKind.IF {
+                this.stmt_has_nil_err_assign(s.then_block, out);
+                this.stmt_has_nil_err_assign(s.else_block, out);
+            } also s.kind == StmtKind.WHILE || s.kind == StmtKind.FOR || s.kind == StmtKind.LOOP || s.kind == StmtKind.BLOCK {
+                this.stmt_has_nil_err_assign(s.body, out);
+            }
+        }
+    }
+
+    pub fnc emit_nil_flag_guard(flag_val string, what string) : void {
+        bad_l: string = this.new_label("nil_bad");
+        ok_l: string = this.new_label("nil_ok");
+        this.emit("  br i1 " + flag_val + ", label %" + bad_l + ", label %" + ok_l);
+        this.emit(bad_l + ":");
+        wmsg: string = this.const_str_of(what);
+        this.emit("  call void @leash_rt_nil_err(i8* " + wmsg + ")");
+        this.emit("  unreachable");
+        this.emit(ok_l + ":");
+        this.current_block_terminated = false;
+    }
+
+    pub fnc emit_nil_ptr_guard(ptr_val string, lty string, what string) : void {
+        is_n: string = this.new_reg();
+        this.emit("  " + is_n + " = icmp eq " + lty + " " + ptr_val + ", null");
+        this.emit_nil_flag_guard(is_n, what);
+    }
+
     pub fnc ar_audit_program(prog Program) : void {
         if !this.arena { return; }
         src: string = this.main_file;
@@ -2532,12 +3136,159 @@ pub def CodeGen : class {
         return n <= 2;
     }
 
+    pub fnc ar_stmt_has_return(stmts vec<Stmt>) : bool {
+        foreach _, s in<vector> stmts {
+            if s.kind == StmtKind.RETURN { return true; }
+            also s.kind == StmtKind.IF {
+                if this.ar_stmt_has_return(s.then_block) || this.ar_stmt_has_return(s.else_block) { return true; }
+            } also s.kind == StmtKind.WHILE || s.kind == StmtKind.LOOP || s.kind == StmtKind.BLOCK || s.kind == StmtKind.FOR || s.kind == StmtKind.FOREACH_STRUCT {
+                if this.ar_stmt_has_return(s.body) { return true; }
+            } also s.kind == StmtKind.SWITCH {
+                foreach _, swc in<vector> s.switch_cases {
+                    if this.ar_stmt_has_return(swc.body) { return true; }
+                }
+                if this.ar_stmt_has_return(s.default_block) { return true; }
+            } also s.kind == StmtKind.WORKS {
+                if this.ar_stmt_has_return(s.body) || this.ar_stmt_has_return(s.else_block) { return true; }
+            }
+        }
+        return false;
+    }
+
+    pub fnc ar_expr_uses_any(e Expr, names hash<string, bool>) : bool {
+        if e == null { return false; }
+        if e.kind == ExprKind.IDENT && names.isin(e.sval) { return true; }
+        if e.left != null && this.ar_expr_uses_any(e.left, names) { return true; }
+        if e.right != null && this.ar_expr_uses_any(e.right, names) { return true; }
+        if e.cond != null && this.ar_expr_uses_any(e.cond, names) { return true; }
+        foreach _, a in<vector> e.args {
+            if this.ar_expr_uses_any(a, names) { return true; }
+        }
+        return false;
+    }
+
+    pub fnc ar_stmts_use_any_except(stmts vec<Stmt>, names hash<string, bool>, skip_stmt Stmt) : bool {
+        foreach _, s in<vector> stmts {
+            if s == skip_stmt { continue; }
+            if s.kind == StmtKind.VAR_DECL {
+                if names.isin(s.name) { return true; }
+                if s.value != null && this.ar_expr_uses_any(s.value, names) { return true; }
+            } also s.kind == StmtKind.ASSIGN {
+                if s.target != null && this.ar_expr_uses_any(s.target, names) { return true; }
+                if s.value != null && this.ar_expr_uses_any(s.value, names) { return true; }
+            } also s.kind == StmtKind.RETURN || s.kind == StmtKind.EXPR {
+                if s.value != null && this.ar_expr_uses_any(s.value, names) { return true; }
+            } also s.kind == StmtKind.SHOW {
+                foreach _, a in<vector> s.args {
+                    if this.ar_expr_uses_any(a, names) { return true; }
+                }
+            } also s.kind == StmtKind.IF {
+                if s.cond != null && this.ar_expr_uses_any(s.cond, names) { return true; }
+                if this.ar_stmts_use_any_except(s.then_block, names, skip_stmt) { return true; }
+                if this.ar_stmts_use_any_except(s.else_block, names, skip_stmt) { return true; }
+            } also s.kind == StmtKind.WHILE || s.kind == StmtKind.LOOP || s.kind == StmtKind.BLOCK {
+                if s.cond != null && this.ar_expr_uses_any(s.cond, names) { return true; }
+                if this.ar_stmts_use_any_except(s.body, names, skip_stmt) { return true; }
+            } also s.kind == StmtKind.FOR {
+                if s.for_init != null {
+                    one_i: vec<Stmt>; one_i.pushb(s.for_init);
+                    if this.ar_stmts_use_any_except(one_i, names, skip_stmt) { return true; }
+                }
+                if s.cond != null && this.ar_expr_uses_any(s.cond, names) { return true; }
+                if s.for_step != null {
+                    one_s: vec<Stmt>; one_s.pushb(s.for_step);
+                    if this.ar_stmts_use_any_except(one_s, names, skip_stmt) { return true; }
+                }
+                if this.ar_stmts_use_any_except(s.body, names, skip_stmt) { return true; }
+            } also s.kind == StmtKind.FOREACH_STRUCT {
+                if s.value != null && this.ar_expr_uses_any(s.value, names) { return true; }
+                if this.ar_stmts_use_any_except(s.body, names, skip_stmt) { return true; }
+            } also s.kind == StmtKind.SWITCH {
+                if s.value != null && this.ar_expr_uses_any(s.value, names) { return true; }
+                foreach _, swc in<vector> s.switch_cases {
+                    if this.ar_stmts_use_any_except(swc.body, names, skip_stmt) { return true; }
+                }
+                if this.ar_stmts_use_any_except(s.default_block, names, skip_stmt) { return true; }
+            } also s.kind == StmtKind.WORKS {
+                if s.value != null && this.ar_expr_uses_any(s.value, names) { return true; }
+                if this.ar_stmts_use_any_except(s.body, names, skip_stmt) { return true; }
+                if this.ar_stmts_use_any_except(s.else_block, names, skip_stmt) { return true; }
+            } also s.kind == StmtKind.SPAWN || s.kind == StmtKind.DEFER {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    pub fnc ar_loop_heap_vars_private(s Stmt) : bool {
+        // Allow per-iteration arena checkpoints when every heap variable
+        // declared in the loop body is a direct top-level declaration
+        // initialized before use inside the same iteration and never
+        // referenced anywhere else in the enclosing function.
+        if this.ar_cur_fn_body.size == 0 { return false; }
+        if this.ar_stmt_has_return(s.body) { return false; }
+        top_heap: hash<string, bool>;
+        foreach _, st in<vector> s.body {
+            if st.kind == StmtKind.VAR_DECL {
+                vt: string = st.var_type;
+                if vt.bsize == 0 && st.value != null { vt = this.get_expr_type(st.value); }
+                if this.ar_is_heap_type(this.resolve_restricted(vt)) {
+                    if st.value != null && this.ar_expr_uses_any(st.value, top_heap) {
+                        // OK: references an earlier top-level heap var declared in this iteration
+                    }
+                    top_heap.push(st.name, true);
+                }
+            } also st.kind == StmtKind.IF {
+                if this.ar_body_declares_heap(st.then_block) || this.ar_body_declares_heap(st.else_block) { return false; }
+            } also st.kind == StmtKind.WHILE || st.kind == StmtKind.LOOP || st.kind == StmtKind.BLOCK || st.kind == StmtKind.FOR || st.kind == StmtKind.FOREACH_STRUCT {
+                if this.ar_body_declares_heap(st.body) { return false; }
+            } also st.kind == StmtKind.SWITCH {
+                foreach _, swc in<vector> st.switch_cases {
+                    if this.ar_body_declares_heap(swc.body) { return false; }
+                }
+                if this.ar_body_declares_heap(st.default_block) { return false; }
+            } also st.kind == StmtKind.WORKS {
+                if this.ar_body_declares_heap(st.body) || this.ar_body_declares_heap(st.else_block) { return false; }
+            }
+        }
+        if top_heap.size == 0 { return false; }
+        // Verify no top-level heap var is used in s.body before its own decl.
+        declared_so_far: hash<string, bool>;
+        foreach _, st2 in<vector> s.body {
+            if st2.kind == StmtKind.VAR_DECL && top_heap.isin(st2.name) {
+                if st2.value != null && st2.value.kind == ExprKind.IDENT && top_heap.isin(st2.value.sval) && !declared_so_far.isin(st2.value.sval) {
+                    return false;
+                }
+                declared_so_far.push(st2.name, true);
+            } else {
+                // Any reference to a top_heap var not yet declared fails.
+                not_yet: hash<string, bool>;
+                foreach _, hk in<vector> top_heap.keys() {
+                    if !declared_so_far.isin(hk) { not_yet.push(hk, true); }
+                }
+                if not_yet.size > 0 {
+                    one_st: vec<Stmt>; one_st.pushb(st2);
+                    if this.ar_stmts_use_any_except(one_st, not_yet, null) { return false; }
+                }
+            }
+        }
+        if s.cond != null && this.ar_expr_uses_any(s.cond, top_heap) { return false; }
+        if s.for_step != null {
+            one_fs: vec<Stmt>; one_fs.pushb(s.for_step);
+            if this.ar_stmts_use_any_except(one_fs, top_heap, null) { return false; }
+        }
+        // Must not be referenced anywhere in the enclosing function outside s.
+        if this.ar_stmts_use_any_except(this.ar_cur_fn_body, top_heap, s) { return false; }
+        return true;
+    }
+
     pub fnc ar_loop_ok(s Stmt) : bool {
         // A heap value declared inside a loop body can still be read
         // AFTER the loop (Leash hoists loop-body variables into the
         // enclosing scope). Reclaiming the loop frame would dangle it,
-        // so such loops keep per-function lifetime instead.
-        if this.ar_body_declares_heap(s.body) { return false; }
+        // so such loops keep per-function lifetime unless every inner
+        // heap variable is proven private to a single iteration.
+        if this.ar_body_declares_heap(s.body) && !this.ar_loop_heap_vars_private(s) { return false; }
         // Arena's core win is per-iteration reclamation: always enable
         // loop checkpoints when the loop is safe to reset (no outer
         // survivors), including -O0, so churny loops don't retain all
@@ -3773,13 +4524,9 @@ pub def CodeGen : class {
         }
     }
 
-    pub fnc vec_field(handle string, idx int) : string {
+    pub fnc vec_hdr_field(hdr string, idx int) : string {
         vh: string = this.new_reg();
-        ch: string = handle;
-        if this.arena && !this.bridge_host {
-            ch = this.container_ref(handle);
-        }
-        this.emit("  " + vh + " = bitcast i8* " + ch + " to " + this.vec_hdr_ty() + "*");
+        this.emit("  " + vh + " = bitcast i8* " + hdr + " to " + this.vec_hdr_ty() + "*");
         vf: string = this.new_reg();
         this.emit("  " + vf + " = getelementptr inbounds " + this.vec_hdr_ty() + ", " + this.vec_hdr_ty() + "* " + vh + ", i32 0, i32 " + tostring(idx));
         vv: string = this.new_reg();
@@ -3802,17 +4549,231 @@ pub def CodeGen : class {
         }
     }
 
-    pub fnc vec_store_size(handle string, val string) : void {
+    pub fnc vec_hdr_store_size(hdr string, val string) : void {
         vh2: string = this.new_reg();
-        ph: string = handle;
-        if this.arena && !this.bridge_host { ph = this.container_ref(handle); }
-        this.emit("  " + vh2 + " = bitcast i8* " + ph + " to " + this.vec_hdr_ty() + "*");
+        this.emit("  " + vh2 + " = bitcast i8* " + hdr + " to " + this.vec_hdr_ty() + "*");
         vf2: string = this.new_reg();
         this.emit("  " + vf2 + " = getelementptr inbounds " + this.vec_hdr_ty() + ", " + this.vec_hdr_ty() + "* " + vh2 + ", i32 0, i32 1");
         this.emit("  store i64 " + val + ", i64* " + vf2);
     }
 
-    // Negative indices wrap; out-of-range aborts with `msg` (Python parity).
+    pub fnc ar_vec_hdr(recv Expr, raw string) : string {
+        if this.arena && !this.bridge_host {
+            if recv != null && recv.kind == ExprKind.IDENT && this.ar_hoisted_vecs.isin(recv.sval) {
+                return this.ar_hoisted_vecs[recv.sval];
+            }
+            return this.container_ref(raw);
+        }
+        return raw;
+    }
+
+    pub fnc ar_vec_has_hoisted_ds(recv Expr) : bool {
+        return this.arena && !this.bridge_host && recv != null && recv.kind == ExprKind.IDENT &&
+               this.ar_hoisted_vec_data.isin(recv.sval) && this.ar_hoisted_vec_size.isin(recv.sval);
+    }
+
+    // Loop-invariant container handle hoisting (arena mode):
+    // When a loop body contains no user calls, no pointer writes, and no
+    // reassignment/address-taking of a vec variable, validate its handle
+    // once in the loop preheader. For non-resizing vecs that cannot alias
+    // any resizing vec, also hoist data and size into registers so LLVM
+    // can run LICM and auto-vectorize inner loops.
+    pub fnc ar_hoist_scan_expr(e Expr, cands hash<string, bool>, pushed hash<string, bool>, bad hash<string, bool>, bare hash<string, bool>, ok_ref vec<bool>) : void {
+        if e == null || !ok_ref.get(0) { return; }
+        if e.kind == ExprKind.CALL {
+            ok_ref.set(0, false);
+            return;
+        }
+        if e.kind == ExprKind.UNARY && e.op == "&" {
+            ok_ref.set(0, false);
+            return;
+        }
+        if e.kind == ExprKind.BINOP && e.op == "=" {
+            if e.left != null && e.left.kind == ExprKind.IDENT {
+                bad.push(e.left.sval, true);
+            } else {
+                ok_ref.set(0, false);
+                return;
+            }
+            this.ar_hoist_scan_expr(e.right, cands, pushed, bad, bare, ok_ref);
+            return;
+        }
+        if e.kind == ExprKind.METHOD_CALL {
+            m: string = e.sval;
+            if e.left != null && e.left.kind == ExprKind.IDENT {
+                vn: string = e.left.sval;
+                vt: string = this.ar_var_type(vn);
+                if this.is_vec_type(vt) {
+                    if m == "get" || m == "set" || m == "size" {
+                        cands.push(vn, true);
+                    } also m == "pushb" {
+                        cands.push(vn, true);
+                        pushed.push(vn, true);
+                    } else {
+                        ok_ref.set(0, false);
+                        return;
+                    }
+                    foreach _, ma in<vector> e.args {
+                        this.ar_hoist_scan_expr(ma, cands, pushed, bad, bare, ok_ref);
+                    }
+                    return;
+                }
+            }
+            if m == "size" || m == "bsize" {
+                this.ar_hoist_scan_expr(e.left, cands, pushed, bad, bare, ok_ref);
+                return;
+            }
+            ok_ref.set(0, false);
+            return;
+        }
+        if e.kind == ExprKind.MEMBER {
+            if e.sval == "size" && e.left != null && e.left.kind == ExprKind.IDENT {
+                vt2: string = this.ar_var_type(e.left.sval);
+                if this.is_vec_type(vt2) {
+                    cands.push(e.left.sval, true);
+                    return;
+                }
+            }
+            this.ar_hoist_scan_expr(e.left, cands, pushed, bad, bare, ok_ref);
+            return;
+        }
+        if e.kind == ExprKind.INDEX {
+            if e.left != null && e.left.kind == ExprKind.IDENT {
+                vt3: string = this.ar_var_type(e.left.sval);
+                if this.is_vec_type(vt3) {
+                    cands.push(e.left.sval, true);
+                    this.ar_hoist_scan_expr(e.right, cands, pushed, bad, bare, ok_ref);
+                    return;
+                }
+            }
+            this.ar_hoist_scan_expr(e.left, cands, pushed, bad, bare, ok_ref);
+            this.ar_hoist_scan_expr(e.right, cands, pushed, bad, bare, ok_ref);
+            return;
+        }
+        if e.kind == ExprKind.IDENT {
+            // Bare ident outside receiver position (e.g. copied or passed)
+            bare.push(e.sval, true);
+        }
+        if e.left != null { this.ar_hoist_scan_expr(e.left, cands, pushed, bad, bare, ok_ref); }
+        if e.right != null { this.ar_hoist_scan_expr(e.right, cands, pushed, bad, bare, ok_ref); }
+        if e.cond != null { this.ar_hoist_scan_expr(e.cond, cands, pushed, bad, bare, ok_ref); }
+        foreach _, a in<vector> e.args {
+            this.ar_hoist_scan_expr(a, cands, pushed, bad, bare, ok_ref);
+        }
+    }
+
+    pub fnc ar_hoist_scan_stmts(stmts vec<Stmt>, cands hash<string, bool>, pushed hash<string, bool>, bad hash<string, bool>, bare hash<string, bool>, ok_ref vec<bool>) : void {
+        if !ok_ref.get(0) { return; }
+        foreach _, s in<vector> stmts {
+            if !ok_ref.get(0) { return; }
+            if s.kind == StmtKind.VAR_DECL {
+                bad.push(s.name, true);
+                if s.value != null { this.ar_hoist_scan_expr(s.value, cands, pushed, bad, bare, ok_ref); }
+            } also s.kind == StmtKind.ASSIGN {
+                if s.target != null && s.target.kind == ExprKind.IDENT {
+                    bad.push(s.target.sval, true);
+                } else {
+                    ok_ref.set(0, false);
+                    return;
+                }
+                if s.value != null { this.ar_hoist_scan_expr(s.value, cands, pushed, bad, bare, ok_ref); }
+            } also s.kind == StmtKind.EXPR {
+                this.ar_hoist_scan_expr(s.value, cands, pushed, bad, bare, ok_ref);
+            } also s.kind == StmtKind.IF {
+                this.ar_hoist_scan_expr(s.cond, cands, pushed, bad, bare, ok_ref);
+                this.ar_hoist_scan_stmts(s.then_block, cands, pushed, bad, bare, ok_ref);
+                this.ar_hoist_scan_stmts(s.else_block, cands, pushed, bad, bare, ok_ref);
+            } also s.kind == StmtKind.WHILE || s.kind == StmtKind.LOOP || s.kind == StmtKind.BLOCK {
+                this.ar_hoist_scan_expr(s.cond, cands, pushed, bad, bare, ok_ref);
+                this.ar_hoist_scan_stmts(s.body, cands, pushed, bad, bare, ok_ref);
+            } also s.kind == StmtKind.FOR {
+                if s.for_init != null {
+                    oi: vec<Stmt>; oi.pushb(s.for_init);
+                    this.ar_hoist_scan_stmts(oi, cands, pushed, bad, bare, ok_ref);
+                }
+                this.ar_hoist_scan_expr(s.cond, cands, pushed, bad, bare, ok_ref);
+                if s.for_step != null {
+                    os: vec<Stmt>; os.pushb(s.for_step);
+                    this.ar_hoist_scan_stmts(os, cands, pushed, bad, bare, ok_ref);
+                }
+                this.ar_hoist_scan_stmts(s.body, cands, pushed, bad, bare, ok_ref);
+            } also s.kind == StmtKind.STOP || s.kind == StmtKind.SKIP {
+                // safe
+            } else {
+                ok_ref.set(0, false);
+                return;
+            }
+        }
+    }
+
+    pub fnc ar_hash_clone_ss(src hash<string, string>) : hash<string, string> {
+        dst: hash<string, string>;
+        if src.size == 0 { return dst; }
+        foreach _, k in<vector> src.keys() {
+            dst.push(k, src[k]);
+        }
+        return dst;
+    }
+
+    pub fnc ar_loop_vec_hoist_enter(s Stmt) : void {
+        if !this.arena || this.bridge_host { return; }
+        cands: hash<string, bool>;
+        pushed: hash<string, bool>;
+        bad: hash<string, bool>;
+        bare: hash<string, bool>;
+        ok_ref: vec<bool>;
+        ok_ref.pushb(true);
+        if s.cond != null { this.ar_hoist_scan_expr(s.cond, cands, pushed, bad, bare, ok_ref); }
+        if s.for_step != null {
+            os: vec<Stmt>; os.pushb(s.for_step);
+            this.ar_hoist_scan_stmts(os, cands, pushed, bad, bare, ok_ref);
+        }
+        this.ar_hoist_scan_stmts(s.body, cands, pushed, bad, bare, ok_ref);
+        if !ok_ref.get(0) || cands.size == 0 { return; }
+        new_hv: hash<string, string> = this.ar_hash_clone_ss(this.ar_hoisted_vecs);
+        new_hvd: hash<string, string> = this.ar_hash_clone_ss(this.ar_hoisted_vec_data);
+        new_hvs: hash<string, string> = this.ar_hash_clone_ss(this.ar_hoisted_vec_size);
+        has_any_push: bool = pushed.size > 0;
+        foreach _, vn in<vector> cands.keys() {
+            if bad.isin(vn) || bare.isin(vn) { continue; }
+            if !this.var_ptrs.isin(vn) || !this.ar_decl_ready.isin(vn) { continue; }
+            if new_hv.isin(vn) { continue; }
+            vt: string = this.resolve_restricted(this.var_types[vn]);
+            if !this.is_vec_type(vt) { continue; }
+            ptr_reg: string = this.var_ptrs[vn];
+            raw_v: string = this.new_reg();
+            this.emit("  " + raw_v + " = load i8*, i8** " + ptr_reg + ", align 8");
+            hdr_v: string = this.container_ref(raw_v);
+            new_hv.push(vn, hdr_v);
+            // Hoist data/size only when no vec in the loop is resized,
+            // so even aliased vectors keep stable data and size registers.
+            if !pushed.isin(vn) && !has_any_push {
+                dv: string = this.vec_hdr_field(hdr_v, 0);
+                sv: string = this.vec_hdr_field(hdr_v, 1);
+                new_hvd.push(vn, dv);
+                new_hvs.push(vn, sv);
+            }
+        }
+        this.ar_hoisted_vecs = new_hv;
+        this.ar_hoisted_vec_data = new_hvd;
+        this.ar_hoisted_vec_size = new_hvs;
+    }
+
+    pub fnc vec_field(handle string, idx int) : string {
+        ch: string = handle;
+        if this.arena && !this.bridge_host {
+            ch = this.container_ref(handle);
+        }
+        return this.vec_hdr_field(ch, idx);
+    }
+
+    pub fnc vec_store_size(handle string, val string) : void {
+        ph: string = handle;
+        if this.arena && !this.bridge_host { ph = this.container_ref(handle); }
+        this.vec_hdr_store_size(ph, val);
+    }
+
+    // Negative indices wrap; out-of-range aborts with `msg` and exact index/size.
     // Leaves the current block unterminated at the merge point.
     pub fnc vec_check_index(idx string, size string, msg string) : string {
         vneg: string = this.new_reg();
@@ -3821,19 +4782,19 @@ pub def CodeGen : class {
         this.emit("  " + vwrap + " = add i64 " + idx + ", " + size);
         vsel: string = this.new_reg();
         this.emit("  " + vsel + " = select i1 " + vneg + ", i64 " + vwrap + ", i64 " + idx);
-        vok1: string = this.new_reg();
-        this.emit("  " + vok1 + " = icmp sge i64 " + vsel + ", 0");
-        vok2: string = this.new_reg();
-        this.emit("  " + vok2 + " = icmp ult i64 " + vsel + ", " + size);
+        // Vector size is always >= 0, so unsigned `<` checks both 0 <= vsel < size.
         vokr: string = this.new_reg();
-        this.emit("  " + vokr + " = and i1 " + vok1 + ", " + vok2);
+        this.emit("  " + vokr + " = icmp ult i64 " + vsel + ", " + size);
         vbad: string = this.new_label("b_vob");
         vgood: string = this.new_label("b_vok");
         this.emit("  br i1 " + vokr + ", label %" + vgood + ", label %" + vbad);
         this.emit(vbad + ":");
-        vep: string = this.const_str_of(msg);
-        this.emit("  call i32 (i8*, ...) @printf(i8* " + vep + ")");
-        this.emit("  call void @exit(i64 1)");
+        cmsg: string = msg;
+        if cmsg.bsize > 0 && cmsg[cmsg.bsize - 1] == '\n' {
+            cmsg = this.str_slice2(cmsg, 0, cmsg.bsize - 1);
+        }
+        vep: string = this.const_str_of(cmsg);
+        this.emit("  call void @leash_rt_oob(i8* " + vep + ", i64 " + idx + ", i64 " + size + ")");
         this.emit("  unreachable");
         this.emit(vgood + ":");
         this.current_block_terminated = false;
@@ -4996,6 +5957,7 @@ pub def CodeGen : class {
     }
 
     pub fnc strip_ref(t string) : string {
+        t = this.strip_non_nil(t);
         if t.bsize > 1 && t[0] == '&' {
             out: string = "";
             i: int = 1;
@@ -5399,6 +6361,33 @@ pub def CodeGen : class {
         return this.parse_int_str(this.str_slice2(t, i + 1, n - 1));
     }
 
+    pub fnc pos_lit_fits_div(e Expr, bits int) : bool {
+        if e == null || e.kind != ExprKind.INT || e.ival <= 0 { return false; }
+        sv: string = e.sval;
+        if sv.bsize > 0 {
+            if sv.bsize > 9 { return false; }
+            si: int = 0;
+            while si < sv.bsize {
+                if sv[si] < '0' || sv[si] > '9' { return false; }
+                si = si + 1;
+            }
+        }
+        if bits >= 32 && e.ival <= 2147483647 { return true; }
+        if bits >= 8 && e.ival <= 127 { return true; }
+        return false;
+    }
+
+    pub fnc div_check_expr(l string, r string, lty string, unsigned bool, r_expr Expr) : void {
+        if this.cur_func_unsafe { return; }
+        bits: int = this.lty_width(lty);
+        // Positive integer literal divisors that fit the destination width
+        // can never be 0 or -1, so no trap is reachable.
+        if this.pos_lit_fits_div(r_expr, bits) {
+            return;
+        }
+        this.div_check(l, r, lty, unsigned);
+    }
+
     pub fnc div_check(l string, r string, lty string, unsigned bool) : void {
         if this.cur_func_unsafe { return; }
         bits: int = this.lty_width(lty);
@@ -5439,9 +6428,9 @@ pub def CodeGen : class {
         }
         this.emit("  br i1 " + bad + ", label %" + fail_l + ", label %" + ok_l);
         this.emit(fail_l + ":");
-        msg: string = this.const_str_of("Runtime error: division by zero or integer overflow in division.\n");
-        this.emit("  call i32 (i8*, ...) @printf(i8* " + msg + ")");
-        this.emit("  call void @exit(i64 1)");
+        z64: string = this.new_reg();
+        this.emit("  " + z64 + " = zext i1 " + zero + " to i64");
+        this.emit("  call void @leash_rt_div_err(i64 " + z64 + ")");
         this.emit("  unreachable");
         this.emit(ok_l + ":");
         this.current_block_terminated = false;
@@ -6172,6 +7161,7 @@ pub def CodeGen : class {
     }
 
     pub fnc llvm_type_uncached(typ string) : string {
+        if typ.bsize > 1 && typ[0] == '!' { return this.llvm_type(this.strip_non_nil(typ)); }
         // C-spelling aliases from `def int128 : type int<128>;` are stored
         // as type aliases, not restricted literal types. Resolve them here
         // so signatures, locals and call sites all agree on `i128`.
@@ -6600,17 +7590,17 @@ pub def CodeGen : class {
         if this.cur_func_unsafe { return idx; }
         ok_l: string = this.new_label("six_ok");
         fail_l: string = this.new_label("six_fail");
-        lo: string = this.new_reg();
-        this.emit("  " + lo + " = icmp sge i64 " + idx + ", 0");
-        hi: string = this.new_reg();
-        this.emit("  " + hi + " = icmp ult i64 " + idx + ", " + len);
+        // Slice/array len is always >= 0, so unsigned `<` checks 0 <= idx < len.
         okb: string = this.new_reg();
-        this.emit("  " + okb + " = and i1 " + lo + ", " + hi);
+        this.emit("  " + okb + " = icmp ult i64 " + idx + ", " + len);
         this.emit("  br i1 " + okb + ", label %" + ok_l + ", label %" + fail_l);
         this.emit(fail_l + ":");
-        m: string = this.const_str_of(msg);
-        this.emit("  call i32 (i8*, ...) @printf(i8* " + m + ")");
-        this.emit("  call void @exit(i64 1)");
+        cmsg: string = msg;
+        if cmsg.bsize > 0 && cmsg[cmsg.bsize - 1] == '\n' {
+            cmsg = this.str_slice2(cmsg, 0, cmsg.bsize - 1);
+        }
+        m: string = this.const_str_of(cmsg);
+        this.emit("  call void @leash_rt_oob(i8* " + m + ", i64 " + idx + ", i64 " + len + ")");
         this.emit("  unreachable");
         this.emit(ok_l + ":");
         this.current_block_terminated = false;
@@ -6691,16 +7681,16 @@ pub def CodeGen : class {
                 }
             }
             if this.var_types.isin(e.sval) {
-                return this.resolve_restricted(this.var_types[e.sval]);
+                return this.strip_non_nil(this.resolve_restricted(this.var_types[e.sval]));
             }
             if this.tc.globals.isin(e.sval) {
-                return this.resolve_restricted(this.tc.globals[e.sval]);
+                return this.strip_non_nil(this.resolve_restricted(this.tc.globals[e.sval]));
             }
             if this.tc.shared_vars.isin(e.sval) {
-                return this.resolve_restricted(this.tc.shared_vars[e.sval]);
+                return this.strip_non_nil(this.resolve_restricted(this.tc.shared_vars[e.sval]));
             }
             if this.tc.funcs.isin(e.sval) {
-                return this.tc.funcs[e.sval];
+                return this.strip_non_nil(this.tc.funcs[e.sval]);
             }
             if this.tc.structs.isin(e.sval) { return e.sval; }
             if this.tc.classes.isin(e.sval) { return e.sval; }
@@ -7907,8 +8897,32 @@ pub def CodeGen : class {
                 rt = "int";
             }
 
-            // `x == nil`: pointers compare against null, scalars against zero
+            // `x == nil`: pointers compare against null, tracked fallible scalars check flag
             if (e.op == "==" || e.op == "!=") && (lt == "nil" || rt == "nil") && lt != rt {
+                nf_e: Expr = e.left;
+                if lt == "nil" { nf_e = e.right; }
+                if nf_e != null && nf_e.kind == ExprKind.IDENT && this.var_nil_ptrs.isin(nf_e.sval) {
+                    nf_v: string = this.new_reg();
+                    this.emit("  " + nf_v + " = load i1, i1* " + this.var_nil_ptrs[nf_e.sval]);
+                    if e.op == "!=" {
+                        nf_inv: string = this.new_reg();
+                        this.emit("  " + nf_inv + " = xor i1 " + nf_v + ", true");
+                        return nf_inv;
+                    }
+                    return nf_v;
+                }
+                if this.is_nil_err_call(nf_e) {
+                    this.gen_expr(nf_e);
+                    nf_c: string = this.new_reg();
+                    this.emit("  " + nf_c + " = call i32 @leash_sh_take_err()");
+                    nf_b: string = this.new_reg();
+                    if e.op == "==" {
+                        this.emit("  " + nf_b + " = icmp ne i32 " + nf_c + ", 0");
+                    } else {
+                        this.emit("  " + nf_b + " = icmp eq i32 " + nf_c + ", 0");
+                    }
+                    return nf_b;
+                }
                 other_t: string = rt;
                 if lt != "nil" { other_t = lt; }
                 other_lty: string = this.llvm_type(other_t);
@@ -7980,12 +8994,25 @@ pub def CodeGen : class {
                 }
             }
 
+            // Runtime guard: abort if a nil-flagged fallible scalar is used in arithmetic
+            if e.op == "+" || e.op == "-" || e.op == "*" || e.op == "/" || e.op == "%" {
+                if e.left != null && e.left.kind == ExprKind.IDENT && this.var_nil_ptrs.isin(e.left.sval) {
+                    ng_l: string = this.new_reg();
+                    this.emit("  " + ng_l + " = load i1, i1* " + this.var_nil_ptrs[e.left.sval]);
+                    this.emit_nil_flag_guard(ng_l, "nil value used in '" + e.op + "' operation");
+                }
+                if e.right != null && e.right.kind == ExprKind.IDENT && this.var_nil_ptrs.isin(e.right.sval) {
+                    ng_r: string = this.new_reg();
+                    this.emit("  " + ng_r + " = load i1, i1* " + this.var_nil_ptrs[e.right.sval]);
+                    this.emit_nil_flag_guard(ng_r, "nil value used in '" + e.op + "' operation");
+                }
+            }
             // Integer & Boolean operations
             if e.op == "+" { this.emit("  " + res + " = add " + lty + " " + l_val + ", " + r_val); }
             also e.op == "-" { this.emit("  " + res + " = sub " + lty + " " + l_val + ", " + r_val); }
             also e.op == "*" { this.emit("  " + res + " = mul " + lty + " " + l_val + ", " + r_val); }
             also e.op == "/" {
-                this.div_check(l_val, r_val, lty, this.is_uint_type(lt));
+                this.div_check_expr(l_val, r_val, lty, this.is_uint_type(lt), e.right);
                 if this.is_uint_type(lt) {
                     this.emit("  " + res + " = udiv " + lty + " " + l_val + ", " + r_val);
                 } else {
@@ -7993,7 +9020,7 @@ pub def CodeGen : class {
                 }
             }
             also e.op == "%" {
-                this.div_check(l_val, r_val, lty, this.is_uint_type(lt));
+                this.div_check_expr(l_val, r_val, lty, this.is_uint_type(lt), e.right);
                 if this.is_uint_type(lt) {
                     this.emit("  " + res + " = urem " + lty + " " + l_val + ", " + r_val);
                 } else {
@@ -8142,7 +9169,7 @@ pub def CodeGen : class {
             if e.sval == "cstr" {
                 cstr_val: string = this.gen_expr(e.args.get(0));
                 cstr_len: string = this.new_reg();
-                this.emit("  " + cstr_len + " = call i64 @strlen(i8* " + cstr_val + ")");
+                this.emit("  " + cstr_len + " = call i64 @leash_str_bsize(i8* " + cstr_val + ")");
                 s0: string = this.new_reg();
                 this.emit("  " + s0 + " = insertvalue { i64, i8* } undef, i64 " + cstr_len + ", 0");
                 s1: string = this.new_reg();
@@ -8216,6 +9243,7 @@ pub def CodeGen : class {
                 gs_raw: string = this.ar_alloc(this.type_alloc_size(gs_ty), true);
                 gs_ptr: string = this.new_reg();
                 this.emit("  " + gs_ptr + " = bitcast i8* " + gs_raw + " to " + gs_ty + "*");
+                gs_fail_acc: string = "0";
                 gs_i: int = 0;
                 while gs_i < gs_names.size {
                     gs_ft: string = gs_types.get(gs_i);
@@ -8232,12 +9260,28 @@ pub def CodeGen : class {
                             this.emit("  " + gs_trunc + " = trunc i64 " + gs_val + " to i32");
                             gs_val = gs_trunc;
                         }
+                        gs_ec: string = this.new_reg();
+                        this.emit("  " + gs_ec + " = call i32 @leash_sh_take_err()");
+                        gs_eb: string = this.new_reg();
+                        this.emit("  " + gs_eb + " = icmp ne i32 " + gs_ec + ", 0");
+                        if gs_fail_acc == "0" {
+                            gs_fail_acc = gs_eb;
+                        } else {
+                            gs_or: string = this.new_reg();
+                            this.emit("  " + gs_or + " = or i1 " + gs_fail_acc + ", " + gs_eb);
+                            gs_fail_acc = gs_or;
+                        }
                         gs_gep: string = this.new_reg();
                         this.emit("  " + gs_gep + " = getelementptr inbounds " + gs_ty + ", " + gs_ty + "* " + gs_ptr + ", i32 0, i32 " + tostring(gs_off + gs_i));
                         gs_lty: string = this.llvm_type(gs_ft);
                         this.emit("  store " + gs_lty + " " + gs_val + ", " + gs_lty + "* " + gs_gep);
                     }
                     gs_i = gs_i + 1;
+                }
+                if gs_fail_acc != "0" {
+                    gs_ret: string = this.new_reg();
+                    this.emit("  " + gs_ret + " = select i1 " + gs_fail_acc + ", " + gs_ty + "* null, " + gs_ty + "* " + gs_ptr);
+                    return gs_ret;
                 }
                 // Struct values are represented by a pointer to their
                 // allocated body (same as a struct literal), not by the
@@ -8271,6 +9315,7 @@ pub def CodeGen : class {
             // seed(n) / rand(min,max) / randf(min,max)
             if e.sval == "seed" {
                 sv: string = this.i32_to_rt_i64(e.args.get(0), this.gen_expr(e.args.get(0)));
+                this.uses_rand = true;
                 this.emit("  call void @leash_sh_seed(i64 " + sv + ")");
                 return "0";
             }
@@ -8293,6 +9338,7 @@ pub def CodeGen : class {
                     this.emit(rf_ok + ":");
                     this.current_block_terminated = false;
                 }
+                this.uses_rand = true;
                 res: string = this.new_reg();
                 this.emit("  " + res + " = call i64 @leash_sh_rand(i64 " + rmin + ", i64 " + rmax + ")");
                 return this.rt_i64_to_i32(res);
@@ -8312,6 +9358,7 @@ pub def CodeGen : class {
                     this.emit("  " + fmax2 + " = sitofp i64 " + fmax + " to double");
                     fmax = fmax2;
                 }
+                this.uses_rand = true;
                 res: string = this.new_reg();
                 this.emit("  " + res + " = call double @leash_sh_randf(double " + fmin + ", double " + fmax + ")");
                 return res;
@@ -8322,6 +9369,7 @@ pub def CodeGen : class {
                     ch_v: string = this.gen_expr(ch_a);
                     ch_args = ch_args + ", i8* " + ch_v;
                 }
+                this.uses_rand = true;
                 res: string = this.new_reg();
                 this.emit("  " + res + " = call i8* (i64, ...) @leash_sh_choose(" + ch_args + ")");
                 return res;
@@ -8338,6 +9386,7 @@ pub def CodeGen : class {
                 return "0";
             }
             if e.sval == "timepass" {
+                this.uses_timepass = true;
                 res: string = this.new_reg();
                 this.emit("  " + res + " = call double @leash_sh_timepass()");
                 return res;
@@ -8844,15 +9893,16 @@ pub def CodeGen : class {
                 if this.tc.func_params.isin(e.sval) {
                     fparams: vec<string> = this.tc.func_params[e.sval];
                     if i < fparams.size {
-                        pt: string = fparams.get(i);
+                        pt: string = this.strip_non_nil(fparams.get(i));
                         if pt.bsize > 1 && pt[0] == '&' {
-                            at_st: string = this.strip_ref(atyp);
-                            at_is_ptr: bool = atyp.bsize > 1 && atyp[0] == '*';
+                            atyp_u: string = this.strip_non_nil(atyp);
+                            at_st: string = this.strip_ref(atyp_u);
+                            at_is_ptr: bool = atyp_u.bsize > 1 && atyp_u[0] == '*';
                             at_is_struct: bool = this.tc.structs.isin(at_st) || this.tc.classes.isin(at_st);
                             if !at_is_ptr && !at_is_struct {
                                 if arg.kind == ExprKind.IDENT && this.var_ptrs.isin(arg.sval) {
-                                    if atyp.bsize > 1 && atyp[0] == '&' {
-                                        c_lty: string = this.llvm_type(atyp);
+                                    if atyp_u.bsize > 1 && atyp_u[0] == '&' {
+                                        c_lty: string = this.llvm_type(atyp_u);
                                         cr: string = this.new_reg();
                                         this.emit("  " + cr + " = load " + c_lty + ", " + c_lty + "* " + this.var_ptrs[arg.sval]);
                                         aval = cr;
@@ -9222,9 +10272,10 @@ pub def CodeGen : class {
                     aval: string = this.gen_expr(e.args.get(0));
                     if this.arena && this.ar_root_for_container(e.args.get(0), e.left, inner_t) { aval = this.ar_root_value(aval, inner_t); }
                     this.emit_share(aval, inner_t);
-                    pv_size: string = this.vec_field(obj_val, 1);
-                    pv_cap: string = this.vec_field(obj_val, 2);
-                    pv_data: string = this.vec_field(obj_val, 0);
+                    pv_hdr: string = this.ar_vec_hdr(e.left, obj_val);
+                    pv_size: string = this.vec_hdr_field(pv_hdr, 1);
+                    pv_cap: string = this.vec_hdr_field(pv_hdr, 2);
+                    pv_data: string = this.vec_hdr_field(pv_hdr, 0);
                     pv_full: string = this.new_reg();
                     this.emit("  " + pv_full + " = icmp sge i64 " + pv_size + ", " + pv_cap);
                     pv_grow: string = this.new_label("b_pb_grow");
@@ -9240,7 +10291,7 @@ pub def CodeGen : class {
                     } else {
                         this.emit("  call void @leash_sh_vec_reserve(i8* " + obj_val + ", i64 " + pv_next + ")");
                     }
-                    pv_dg: string = this.vec_field(obj_val, 0);
+                    pv_dg: string = this.vec_hdr_field(pv_hdr, 0);
                     pv_epg: string = this.new_reg();
                     this.emit("  " + pv_epg + " = bitcast i8* " + pv_dg + " to " + slot_lty + "*");
                     pv_slotg: string = this.new_reg();
@@ -9252,7 +10303,7 @@ pub def CodeGen : class {
                     } else {
                         this.emit("  store " + elt_lty + " " + aval + ", " + elt_lty + "* " + pv_slotg);
                     }
-                    this.vec_store_size(obj_val, pv_next);
+                    this.vec_hdr_store_size(pv_hdr, pv_next);
                     this.emit("  br label %" + pv_done);
                     this.emit(pv_fast + ":");
                     this.current_block_terminated = false;
@@ -9269,7 +10320,7 @@ pub def CodeGen : class {
                     }
                     pv_nf: string = this.new_reg();
                     this.emit("  " + pv_nf + " = add i64 " + pv_size + ", 1");
-                    this.vec_store_size(obj_val, pv_nf);
+                    this.vec_hdr_store_size(pv_hdr, pv_nf);
                     this.emit("  br label %" + pv_done);
                     this.emit(pv_done + ":");
                     this.current_block_terminated = false;
@@ -9281,9 +10332,10 @@ pub def CodeGen : class {
                     aval: string = this.gen_expr(e.args.get(0));
                     if this.arena && this.ar_root_for_container(e.args.get(0), e.left, inner_t) { aval = this.ar_root_value(aval, inner_t); }
                     this.emit_share(aval, inner_t);
-                    pf_size: string = this.vec_field(obj_val, 1);
-                    pf_cap: string = this.vec_field(obj_val, 2);
-                    pf_data: string = this.vec_field(obj_val, 0);
+                    pf_hdr: string = this.ar_vec_hdr(e.left, obj_val);
+                    pf_size: string = this.vec_hdr_field(pf_hdr, 1);
+                    pf_cap: string = this.vec_hdr_field(pf_hdr, 2);
+                    pf_data: string = this.vec_hdr_field(pf_hdr, 0);
                     pf_esz: int = this.vec_elem_bytes(inner_t);
                     pf_full: string = this.new_reg();
                     this.emit("  " + pf_full + " = icmp sge i64 " + pf_size + ", " + pf_cap);
@@ -9300,7 +10352,7 @@ pub def CodeGen : class {
                     } else {
                         this.emit("  call void @leash_sh_vec_reserve(i8* " + obj_val + ", i64 " + pf_next + ")");
                     }
-                    pf_dg: string = this.vec_field(obj_val, 0);
+                    pf_dg: string = this.vec_hdr_field(pf_hdr, 0);
                     pf_dstg: string = this.new_reg();
                     this.emit("  " + pf_dstg + " = getelementptr inbounds i8, i8* " + pf_dg + ", i64 " + tostring(pf_esz));
                     pf_bytesg: string = this.new_reg();
@@ -9315,7 +10367,7 @@ pub def CodeGen : class {
                     } else {
                         this.emit("  store " + elt_lty + " " + aval + ", " + elt_lty + "* " + pf_epg);
                     }
-                    this.vec_store_size(obj_val, pf_next);
+                    this.vec_hdr_store_size(pf_hdr, pf_next);
                     this.emit("  br label %" + pf_done);
                     this.emit(pf_fast + ":");
                     this.current_block_terminated = false;
@@ -9335,7 +10387,7 @@ pub def CodeGen : class {
                     }
                     pf_nf: string = this.new_reg();
                     this.emit("  " + pf_nf + " = add i64 " + pf_size + ", 1");
-                    this.vec_store_size(obj_val, pf_nf);
+                    this.vec_hdr_store_size(pf_hdr, pf_nf);
                     this.emit("  br label %" + pf_done);
                     this.emit(pf_done + ":");
                     this.current_block_terminated = false;
@@ -9343,9 +10395,17 @@ pub def CodeGen : class {
                 }
                 if e.sval == "get" {
                     idx_val: string = this.i32_to_rt_i64(e.args.get(0), this.gen_expr(e.args.get(0)));
-                    gv_size: string = this.vec_field(obj_val, 1);
+                    gv_size: string = "";
+                    gv_data: string = "";
+                    if this.ar_vec_has_hoisted_ds(e.left) {
+                        gv_size = this.ar_hoisted_vec_size[e.left.sval];
+                        gv_data = this.ar_hoisted_vec_data[e.left.sval];
+                    } else {
+                        gv_hdr: string = this.ar_vec_hdr(e.left, obj_val);
+                        gv_size = this.vec_hdr_field(gv_hdr, 1);
+                        gv_data = this.vec_hdr_field(gv_hdr, 0);
+                    }
                     gv_i: string = this.vec_check_index(idx_val, gv_size, "Runtime error: Vector index out of bounds in get().\n");
-                    gv_data: string = this.vec_field(obj_val, 0);
                     gv_ep: string = this.new_reg();
                     this.emit("  " + gv_ep + " = bitcast i8* " + gv_data + " to " + slot_lty + "*");
                     gv_slot: string = this.new_reg();
@@ -9364,14 +10424,15 @@ pub def CodeGen : class {
                     }
                 }
                 if e.sval == "popb" {
-                    pp_size: string = this.vec_field(obj_val, 1);
+                    pp_hdr: string = this.ar_vec_hdr(e.left, obj_val);
+                    pp_size: string = this.vec_hdr_field(pp_hdr, 1);
                     pp_nonempty: string = this.new_reg();
                     this.emit("  " + pp_nonempty + " = icmp ugt i64 " + pp_size + ", 0");
                     pp_bad: string = this.new_label("b_pop_bad");
                     pp_ok: string = this.new_label("b_pop_ok");
                     this.emit("  br i1 " + pp_nonempty + ", label %" + pp_ok + ", label %" + pp_bad);
                     this.emit(pp_bad + ":");
-                    pp_msg: string = this.const_str_of("Runtime error: popb called on empty vector.\n");
+                    pp_msg: string = this.const_str_of("Runtime error: popb called on empty vector (size is 0; check 'if v.size > 0' before calling popb()).\n");
                     this.emit("  call i32 (i8*, ...) @printf(i8* " + pp_msg + ")");
                     this.emit("  call void @exit(i64 1)");
                     this.emit("  unreachable");
@@ -9379,7 +10440,7 @@ pub def CodeGen : class {
                     this.current_block_terminated = false;
                     pp_ns: string = this.new_reg();
                     this.emit("  " + pp_ns + " = sub i64 " + pp_size + ", 1");
-                    pp_data: string = this.vec_field(obj_val, 0);
+                    pp_data: string = this.vec_hdr_field(pp_hdr, 0);
                     pp_ep: string = this.new_reg();
                     this.emit("  " + pp_ep + " = bitcast i8* " + pp_data + " to " + slot_lty + "*");
                     pp_slot: string = this.new_reg();
@@ -9390,25 +10451,26 @@ pub def CodeGen : class {
                         pp_al: string = this.new_reg();
                         this.emit("  " + pp_al + " = alloca " + slot_lty);
                         this.emit("  store " + slot_lty + " " + pp_ld + ", " + slot_lty + "* " + pp_al);
-                        this.vec_store_size(obj_val, pp_ns);
+                        this.vec_hdr_store_size(pp_hdr, pp_ns);
                         return pp_al;
                     } else {
                         pp_val: string = this.new_reg();
                         this.emit("  " + pp_val + " = load " + elt_lty + ", " + elt_lty + "* " + pp_slot);
-                        this.vec_store_size(obj_val, pp_ns);
+                        this.vec_hdr_store_size(pp_hdr, pp_ns);
                         return pp_val;
                     }
                 }
                 // popf: front element — res = data[0], shift left, size--
                 if e.sval == "popf" {
-                    pf2_size: string = this.vec_field(obj_val, 1);
+                    pf2_hdr: string = this.ar_vec_hdr(e.left, obj_val);
+                    pf2_size: string = this.vec_hdr_field(pf2_hdr, 1);
                     pf2_nonempty: string = this.new_reg();
                     this.emit("  " + pf2_nonempty + " = icmp ugt i64 " + pf2_size + ", 0");
                     pf2_bad: string = this.new_label("b_popf_bad");
                     pf2_ok: string = this.new_label("b_popf_ok");
                     this.emit("  br i1 " + pf2_nonempty + ", label %" + pf2_ok + ", label %" + pf2_bad);
                     this.emit(pf2_bad + ":");
-                    pf2_msg: string = this.const_str_of("Runtime error: popf called on empty vector.\n");
+                    pf2_msg: string = this.const_str_of("Runtime error: popf called on empty vector (size is 0; check 'if v.size > 0' before calling popf()).\n");
                     this.emit("  call i32 (i8*, ...) @printf(i8* " + pf2_msg + ")");
                     this.emit("  call void @exit(i64 1)");
                     this.emit("  unreachable");
@@ -9416,7 +10478,7 @@ pub def CodeGen : class {
                     this.current_block_terminated = false;
                     pf2_ns: string = this.new_reg();
                     this.emit("  " + pf2_ns + " = sub i64 " + pf2_size + ", 1");
-                    pf2_data: string = this.vec_field(obj_val, 0);
+                    pf2_data: string = this.vec_hdr_field(pf2_hdr, 0);
                     pf2_esz: int = this.vec_elem_bytes(inner_t);
                     pf2_ep: string = this.new_reg();
                     this.emit("  " + pf2_ep + " = bitcast i8* " + pf2_data + " to " + slot_lty + "*");
@@ -9431,7 +10493,7 @@ pub def CodeGen : class {
                         pf2_bytes: string = this.new_reg();
                         this.emit("  " + pf2_bytes + " = mul i64 " + pf2_ns + ", " + tostring(pf2_esz));
                         this.emit("  call i8* @memmove(i8* " + pf2_data + ", i8* " + pf2_src + ", i64 " + pf2_bytes + ")");
-                        this.vec_store_size(obj_val, pf2_ns);
+                        this.vec_hdr_store_size(pf2_hdr, pf2_ns);
                         return pf2_al;
                     } else {
                         pf2_val: string = this.new_reg();
@@ -9441,7 +10503,7 @@ pub def CodeGen : class {
                         pf2_bytes: string = this.new_reg();
                         this.emit("  " + pf2_bytes + " = mul i64 " + pf2_ns + ", " + tostring(pf2_esz));
                         this.emit("  call i8* @memmove(i8* " + pf2_data + ", i8* " + pf2_src + ", i64 " + pf2_bytes + ")");
-                        this.vec_store_size(obj_val, pf2_ns);
+                        this.vec_hdr_store_size(pf2_hdr, pf2_ns);
                         return pf2_val;
                     }
                 }
@@ -9538,18 +10600,34 @@ pub def CodeGen : class {
                             if src_it == this.strip_ref(inner_t) && this.vec_inline_pod(src_it) {
                                 sov: string = this.gen_expr(src_mc.left);
                                 six: string = this.i32_to_rt_i64(src_mc.args.get(0), this.gen_expr(src_mc.args.get(0)));
-                                ssz: string = this.vec_field(sov, 1);
+                                ssz: string = "";
+                                sdt: string = "";
+                                if this.ar_vec_has_hoisted_ds(src_mc.left) {
+                                    ssz = this.ar_hoisted_vec_size[src_mc.left.sval];
+                                    sdt = this.ar_hoisted_vec_data[src_mc.left.sval];
+                                } else {
+                                    shdr: string = this.ar_vec_hdr(src_mc.left, sov);
+                                    ssz = this.vec_hdr_field(shdr, 1);
+                                    sdt = this.vec_hdr_field(shdr, 0);
+                                }
                                 sci: string = this.vec_check_index(six, ssz, "Runtime error: Vector index out of bounds in get().\n");
-                                sdt: string = this.vec_field(sov, 0);
                                 sep: string = this.new_reg();
                                 this.emit("  " + sep + " = bitcast i8* " + sdt + " to " + slot_lty + "*");
                                 ssl: string = this.new_reg();
                                 this.emit("  " + ssl + " = getelementptr inbounds " + slot_lty + ", " + slot_lty + "* " + sep + ", i64 " + sci);
                                 slv: string = this.new_reg();
                                 this.emit("  " + slv + " = load " + slot_lty + ", " + slot_lty + "* " + ssl);
-                                sv_size: string = this.vec_field(obj_val, 1);
+                                sv_size: string = "";
+                                sv_data: string = "";
+                                if this.ar_vec_has_hoisted_ds(e.left) {
+                                    sv_size = this.ar_hoisted_vec_size[e.left.sval];
+                                    sv_data = this.ar_hoisted_vec_data[e.left.sval];
+                                } else {
+                                    sv_hdr: string = this.ar_vec_hdr(e.left, obj_val);
+                                    sv_size = this.vec_hdr_field(sv_hdr, 1);
+                                    sv_data = this.vec_hdr_field(sv_hdr, 0);
+                                }
                                 sv_i: string = this.vec_check_index(idx_val, sv_size, "Runtime error: Vector index out of bounds in set().\n");
-                                sv_data: string = this.vec_field(obj_val, 0);
                                 sv_ep: string = this.new_reg();
                                 this.emit("  " + sv_ep + " = bitcast i8* " + sv_data + " to " + slot_lty + "*");
                                 sv_slot: string = this.new_reg();
@@ -9563,9 +10641,17 @@ pub def CodeGen : class {
                     aval: string = this.gen_expr(e.args.get(1));
                     if this.arena && this.ar_root_for_container(e.args.get(1), e.left, inner_t) { aval = this.ar_root_value(aval, inner_t); }
                     this.emit_share(aval, inner_t);
-                    sv_size: string = this.vec_field(obj_val, 1);
+                    sv_size: string = "";
+                    sv_data: string = "";
+                    if this.ar_vec_has_hoisted_ds(e.left) {
+                        sv_size = this.ar_hoisted_vec_size[e.left.sval];
+                        sv_data = this.ar_hoisted_vec_data[e.left.sval];
+                    } else {
+                        sv_hdr2: string = this.ar_vec_hdr(e.left, obj_val);
+                        sv_size = this.vec_hdr_field(sv_hdr2, 1);
+                        sv_data = this.vec_hdr_field(sv_hdr2, 0);
+                    }
                     sv_i: string = this.vec_check_index(idx_val, sv_size, "Runtime error: Vector index out of bounds in set().\n");
-                    sv_data: string = this.vec_field(obj_val, 0);
                     sv_ep: string = this.new_reg();
                     this.emit("  " + sv_ep + " = bitcast i8* " + sv_data + " to " + slot_lty + "*");
                     sv_slot: string = this.new_reg();
@@ -10211,7 +11297,11 @@ pub def CodeGen : class {
             }
 
             if e.sval == "size" && this.is_vec_type(obj_t) {
-                return this.rt_i64_to_i32(this.vec_field(obj_val, 1));
+                if this.ar_vec_has_hoisted_ds(e.left) {
+                    return this.rt_i64_to_i32(this.ar_hoisted_vec_size[e.left.sval]);
+                }
+                vhdr: string = this.ar_vec_hdr(e.left, obj_val);
+                return this.rt_i64_to_i32(this.vec_hdr_field(vhdr, 1));
             }
 
             if e.sval == "size" && this.is_hash_type(obj_t) {
@@ -10330,7 +11420,7 @@ pub def CodeGen : class {
             if arr_t == "string" {
                 idx_val = this.i32_to_rt_i64(e.right, idx_val);
                 sidx_len_r: string = this.new_reg();
-                this.emit("  " + sidx_len_r + " = call i64 @strlen(i8* " + arr_val + ")");
+                this.emit("  " + sidx_len_r + " = call i64 @leash_str_bsize(i8* " + arr_val + ")");
                 idx_val = this.wrap_negative_index(idx_val, sidx_len_r);
                 idx_val = this.slice_check_index(idx_val, sidx_len_r, "Runtime error: String index out of bounds.\n");
                 gep_r: string = this.new_reg();
@@ -10348,9 +11438,17 @@ pub def CodeGen : class {
                 iv_slot_lty: string = iv_elt;
                 iv_ipod: bool = this.vec_inline_pod(inner_t);
                 if iv_ipod { iv_slot_lty = "%struct." + this.strip_ref(inner_t); }
-                iv_size: string = this.vec_field(arr_val, 1);
+                iv_size: string = "";
+                iv_data: string = "";
+                if this.ar_vec_has_hoisted_ds(e.left) {
+                    iv_size = this.ar_hoisted_vec_size[e.left.sval];
+                    iv_data = this.ar_hoisted_vec_data[e.left.sval];
+                } else {
+                    iv_hdr: string = this.ar_vec_hdr(e.left, arr_val);
+                    iv_size = this.vec_hdr_field(iv_hdr, 1);
+                    iv_data = this.vec_hdr_field(iv_hdr, 0);
+                }
                 iv_i: string = this.vec_check_index(idx_val, iv_size, "Runtime error: Vector index out of bounds.\n");
-                iv_data: string = this.vec_field(arr_val, 0);
                 iv_ep: string = this.new_reg();
                 this.emit("  " + iv_ep + " = bitcast i8* " + iv_data + " to " + iv_slot_lty + "*");
                 iv_slot: string = this.new_reg();
@@ -10425,14 +11523,20 @@ pub def CodeGen : class {
                 r_iw: string = this.new_reg();
                 if this.lty_rank(from_llvm) > this.lty_rank(to_llvm) {
                     this.emit("  " + r_iw + " = trunc " + from_llvm + " " + val + " to " + to_llvm);
-                } else {
+                } also this.is_uint_type(from_t) || from_t == "bool" || from_t == "char" {
                     this.emit("  " + r_iw + " = zext " + from_llvm + " " + val + " to " + to_llvm);
+                } else {
+                    this.emit("  " + r_iw + " = sext " + from_llvm + " " + val + " to " + to_llvm);
                 }
                 return r_iw;
             }
             if this.is_int_lty(from_llvm) && to_llvm == "double" {
                 r_itf: string = this.new_reg();
-                this.emit("  " + r_itf + " = sitofp " + from_llvm + " " + val + " to double");
+                if this.is_uint_type(from_t) || from_t == "bool" || from_t == "char" {
+                    this.emit("  " + r_itf + " = uitofp " + from_llvm + " " + val + " to double");
+                } else {
+                    this.emit("  " + r_itf + " = sitofp " + from_llvm + " " + val + " to double");
+                }
                 return r_itf;
             }
             if from_llvm == "double" && this.is_int_lty(to_llvm) {
@@ -10923,7 +12027,8 @@ pub def CodeGen : class {
         }
 
         if s.kind == StmtKind.VAR_DECL {
-            vtyp: string = s.var_type;
+            vtyp_raw: string = s.var_type;
+            vtyp: string = this.strip_non_nil(vtyp_raw);
             if vtyp.bsize == 0 && s.value != null {
                 // Bodies shared from generic templates are never type-checked
                 // (checking would bake template types into the shared AST);
@@ -11024,6 +12129,26 @@ pub def CodeGen : class {
                 }
                 if !vd_promoted {
                     this.emit_share(val, vtyp);
+                    if this.is_non_nil_type(s.var_type) {
+                        this.non_nil_vars.push(s.name, true);
+                        if lty.bsize > 0 && lty[lty.bsize - 1] == '*' {
+                            this.emit_nil_ptr_guard(val, lty, "cannot assign nil to non-nil '" + s.name + ": " + s.var_type + "'");
+                        }
+                    }
+                    if this.var_nil_ptrs.isin(s.name) {
+                        if this.is_nil_err_call(s.value) {
+                            vd_ec: string = this.new_reg();
+                            this.emit("  " + vd_ec + " = call i32 @leash_sh_take_err()");
+                            vd_eb: string = this.new_reg();
+                            this.emit("  " + vd_eb + " = icmp ne i32 " + vd_ec + ", 0");
+                            if this.non_nil_vars.isin(s.name) {
+                                this.emit_nil_flag_guard(vd_eb, "cannot assign nil to non-nil '" + s.name + ": " + s.var_type + "'");
+                            }
+                            this.emit("  store i1 " + vd_eb + ", i1* " + this.var_nil_ptrs[s.name]);
+                        } else {
+                            this.emit("  store i1 false, i1* " + this.var_nil_ptrs[s.name]);
+                        }
+                    }
                     this.emit("  store " + lty + " " + val + ", " + lty + "* " + ptr);
                 }
                 }
@@ -11595,6 +12720,23 @@ pub def CodeGen : class {
                         nv3: string = this.ar_emit_outer_store(ptr, val, vtyp, lty, src_l);
                         if nv3.bsize == 0 { return; }
                         val = nv3;
+                    }
+                    if this.non_nil_vars.isin(name) && lty.bsize > 0 && lty[lty.bsize - 1] == '*' {
+                        this.emit_nil_ptr_guard(val, lty, "cannot assign nil to non-nil variable '" + name + "'");
+                    }
+                    if this.var_nil_ptrs.isin(name) {
+                        if this.is_nil_err_call(s.value) {
+                            as_ec: string = this.new_reg();
+                            this.emit("  " + as_ec + " = call i32 @leash_sh_take_err()");
+                            as_eb: string = this.new_reg();
+                            this.emit("  " + as_eb + " = icmp ne i32 " + as_ec + ", 0");
+                            if this.non_nil_vars.isin(name) {
+                                this.emit_nil_flag_guard(as_eb, "cannot assign nil to non-nil variable '" + name + "'");
+                            }
+                            this.emit("  store i1 " + as_eb + ", i1* " + this.var_nil_ptrs[name]);
+                        } else {
+                            this.emit("  store i1 false, i1* " + this.var_nil_ptrs[name]);
+                        }
                     }
                     this.emit("  store " + lty + " " + val + ", " + lty + "* " + ptr);
                 }
@@ -12216,8 +13358,10 @@ pub def CodeGen : class {
                     this.emit("  store " + spn_lty2 + " " + spn_av + ", " + spn_lty2 + "* " + spn_gep);
                     spn_j = spn_j + 1;
                 }
+                this.uses_spawn = true;
                 this.emit("  call i32 @leash_spawn_worker(i8* (i8*)* @" + s.name + ", i8* " + spn_mem + ")");
             } else {
+                this.uses_spawn = true;
                 this.emit("  call i32 @leash_spawn_worker(i8* (i8*)* @" + s.name + ", i8* null)");
             }
             return;
@@ -12297,6 +13441,10 @@ pub def CodeGen : class {
             l_head: string = this.new_label("b_while_head");
             l_body: string = this.new_label("b_while_body");
             l_exit: string = this.new_label("b_while_exit");
+            ar_saved_hv: hash<string, string> = this.ar_hoisted_vecs;
+            ar_saved_hvd: hash<string, string> = this.ar_hoisted_vec_data;
+            ar_saved_hvs: hash<string, string> = this.ar_hoisted_vec_size;
+            this.ar_loop_vec_hoist_enter(s);
             ar_slot: string = this.ar_loop_enter(s);
             ar_saved_inner: hash<string, bool> = this.ar_loop_inner;
             this.ar_loop_inner_set(s.body);
@@ -12334,6 +13482,9 @@ pub def CodeGen : class {
             }
             this.ar_loop_nest = this.ar_loop_nest - 1;
             this.ar_loop_inner = ar_saved_inner;
+            this.ar_hoisted_vecs = ar_saved_hv;
+            this.ar_hoisted_vec_data = ar_saved_hvd;
+            this.ar_hoisted_vec_size = ar_saved_hvs;
 
             this.emit(l_exit + ":");
             if ar_slot.bsize > 0 {
@@ -12353,6 +13504,10 @@ pub def CodeGen : class {
             l_head: string = this.new_label("b_for_head");
             l_body: string = this.new_label("b_for_body");
             l_exit: string = this.new_label("b_for_exit");
+            ar_saved_hv2: hash<string, string> = this.ar_hoisted_vecs;
+            ar_saved_hvd2: hash<string, string> = this.ar_hoisted_vec_data;
+            ar_saved_hvs2: hash<string, string> = this.ar_hoisted_vec_size;
+            this.ar_loop_vec_hoist_enter(s);
             ar_slot2: string = this.ar_loop_enter(s);
             ar_saved_inner: hash<string, bool> = this.ar_loop_inner;
             this.ar_loop_inner_set(s.body);
@@ -12388,6 +13543,9 @@ pub def CodeGen : class {
             }
             this.ar_loop_nest = this.ar_loop_nest - 1;
             this.ar_loop_inner = ar_saved_inner;
+            this.ar_hoisted_vecs = ar_saved_hv2;
+            this.ar_hoisted_vec_data = ar_saved_hvd2;
+            this.ar_hoisted_vec_size = ar_saved_hvs2;
 
             this.emit(l_exit + ":");
             if ar_slot2.bsize > 0 {
@@ -12403,6 +13561,10 @@ pub def CodeGen : class {
         if s.kind == StmtKind.LOOP {
             l_head: string = this.new_label("b_loop_head");
             l_exit: string = this.new_label("b_loop_exit");
+            ar_saved_hv3: hash<string, string> = this.ar_hoisted_vecs;
+            ar_saved_hvd3: hash<string, string> = this.ar_hoisted_vec_data;
+            ar_saved_hvs3: hash<string, string> = this.ar_hoisted_vec_size;
+            this.ar_loop_vec_hoist_enter(s);
             ar_slot3: string = this.ar_loop_enter(s);
             ar_saved_inner: hash<string, bool> = this.ar_loop_inner;
             this.ar_loop_inner_set(s.body);
@@ -12433,6 +13595,9 @@ pub def CodeGen : class {
             }
             this.ar_loop_nest = this.ar_loop_nest - 1;
             this.ar_loop_inner = ar_saved_inner;
+            this.ar_hoisted_vecs = ar_saved_hv3;
+            this.ar_hoisted_vec_data = ar_saved_hvd3;
+            this.ar_hoisted_vec_size = ar_saved_hvs3;
 
             this.emit(l_exit + ":");
             if ar_slot3.bsize > 0 {
@@ -12471,6 +13636,7 @@ pub def CodeGen : class {
             // flushed once at program exit; vec elements print bare (no
             // separators), matching the Python compiler.
             if s.is_showb {
+                this.uses_showb = true;
                 foreach _, barg in<vector> s.args {
                     this.gen_showb_arg(barg);
                 }
@@ -12492,10 +13658,39 @@ pub def CodeGen : class {
                     this.gen_union_show(arg, atyp);
                 } else {
                 aval: string = this.gen_expr(arg);
-
-                if atyp == "string" {
-                    show_guard_msg: string = this.const_str_of("show argument");
-                    this.emit("  call void @leash_sh_show_guard(i8* " + aval + ", i8* " + show_guard_msg + ")");
+                sh_nil_flag: string = "";
+                if arg.kind == ExprKind.IDENT && this.var_nil_ptrs.isin(arg.sval) {
+                    sh_nil_flag = this.new_reg();
+                    this.emit("  " + sh_nil_flag + " = load i1, i1* " + this.var_nil_ptrs[arg.sval]);
+                } also this.is_nil_err_call(arg) {
+                    sh_ec: string = this.new_reg();
+                    this.emit("  " + sh_ec + " = call i32 @leash_sh_take_err()");
+                    sh_nil_flag = this.new_reg();
+                    this.emit("  " + sh_nil_flag + " = icmp ne i32 " + sh_ec + ", 0");
+                }
+                if sh_nil_flag.bsize > 0 && (atyp == "int" || atyp == "float") {
+                    sh_nl: string = this.new_label("sh_nil");
+                    sh_ok: string = this.new_label("sh_val");
+                    sh_end: string = this.new_label("sh_end");
+                    this.emit("  br i1 " + sh_nil_flag + ", label %" + sh_nl + ", label %" + sh_ok);
+                    this.emit(sh_nl + ":");
+                    nil_lit: string = this.const_str_of("nil");
+                    this.emit("  call i32 (i8*, ...) @printf(i8* getelementptr inbounds ([3 x i8], [3 x i8]* @.fmt_s, i64 0, i64 0), i8* " + nil_lit + ")");
+                    this.emit("  br label %" + sh_end);
+                    this.emit(sh_ok + ":");
+                    if atyp == "int" {
+                        this.emit("  call i32 (i8*, ...) @printf(i8* getelementptr inbounds ([5 x i8], [5 x i8]* @.fmt_d, i64 0, i64 0), i64 " + this.i32_to_rt_i64(arg, aval) + ")");
+                    } else {
+                        this.emit("  call i32 (i8*, ...) @printf(i8* getelementptr inbounds ([3 x i8], [3 x i8]* @.fmt_f, i64 0, i64 0), double " + aval + ")");
+                    }
+                    this.emit("  br label %" + sh_end);
+                    this.emit(sh_end + ":");
+                    this.current_block_terminated = false;
+                } also atyp == "string" {
+                    if arg.kind != ExprKind.STRING {
+                        show_guard_msg: string = this.const_str_of("show argument");
+                        this.emit("  call void @leash_sh_show_guard(i8* " + aval + ", i8* " + show_guard_msg + ")");
+                    }
                     this.emit("  call i32 (i8*, ...) @printf(i8* getelementptr inbounds ([3 x i8], [3 x i8]* @.fmt_s, i64 0, i64 0), i8* " + aval + ")");
                 } also atyp == "int" {
                     this.emit("  call i32 (i8*, ...) @printf(i8* getelementptr inbounds ([5 x i8], [5 x i8]* @.fmt_d, i64 0, i64 0), i64 " + this.i32_to_rt_i64(arg, aval) + ")");
@@ -12803,7 +13998,7 @@ pub def CodeGen : class {
     pub fnc bind_local(nm string, ptr string, typ string) : void {
         this.shadow_push(nm);
         this.var_ptrs.push(nm, ptr);
-        this.var_types.push(nm, typ);
+        this.var_types.push(nm, this.strip_non_nil(typ));
         this.ar_decl_ready.push(nm, true);
     }
 
@@ -12888,7 +14083,8 @@ pub def CodeGen : class {
             arg_strs = arg_strs + this.llvm_type(p.typ) + " %p_" + p.name;
         }
         body: string = fn_name + "__async_body";
-        this.emit("define i8* @" + fn_name + "(" + param_sigs + ") align 64 {");
+        this.uses_spawn = true;
+        this.emit("define i8* @" + fn_name + "(" + param_sigs + ") nounwind {");
         this.emit("entry:");
         aw_fut: string = this.new_reg();
         this.emit("  " + aw_fut + " = call i8* @leash_future_new()");
@@ -12939,14 +14135,18 @@ pub def CodeGen : class {
         fresh_fn_decl_ready: hash<string, bool>;
         fresh_fn_ci: hash<string, int>;
         fresh_fn_cd: hash<string, bool>;
+        fresh_fn_nilp: hash<string, string>;
+        fresh_fn_nnv: hash<string, bool>;
         this.var_ptrs = fresh_fn_ptrs;
         this.var_types = fresh_fn_types;
+        this.var_nil_ptrs = fresh_fn_nilp;
+        this.non_nil_vars = fresh_fn_nnv;
         this.ar_alias_src = fresh_fn_alias;
         this.ar_decl_ready = fresh_fn_decl_ready;
         this.ar_const_ints = fresh_fn_ci;
         this.ar_const_dead = fresh_fn_cd;
         is_worker_fn: bool = f.is_worker;
-        this.current_func_ret = f.ret_type;
+        this.current_func_ret = this.strip_non_nil(f.ret_type);
         if is_worker_fn { this.current_func_ret = "*char"; }
         this.cur_func_unsafe = f.is_unsafe;
         empty_defers: vec<Stmt>;
@@ -13048,18 +14248,18 @@ pub def CodeGen : class {
             this.emit("declare " + decl_ret + " @" + llvm_fn_name + "(" + param_sigs + ");");
             return;
         }
-        this.emit("define " + lret + " @" + llvm_fn_name + "(" + param_sigs + ") align 64 {");
+        this.emit("define " + lret + " @" + llvm_fn_name + "(" + param_sigs + ") nounwind {");
         this.emit("entry:");
         this.current_block_terminated = false;
         this.af_init();
         if has_this { this.var_types.push("this", f.owner); }
-        foreach _, p in<vector> f.params { this.var_types.push(p.name, p.typ); }
+        foreach _, p in<vector> f.params { this.var_types.push(p.name, this.strip_non_nil(p.typ)); }
         local_pnames_pre: vec<string>;
         if has_this { local_pnames_pre.pushb("this"); }
         foreach _, p in<vector> f.params { local_pnames_pre.pushb(p.name); }
         locals_pre: vec<Stmt> = this.collect_local_vars(f.body, local_pnames_pre);
         foreach _, loc_p in<vector> locals_pre {
-            loc_tp: string = loc_p.var_type;
+            loc_tp: string = this.strip_non_nil(loc_p.var_type);
             if loc_tp.bsize == 0 && loc_p.value != null {
                 loc_tp = this.get_expr_type(loc_p.value);
             }
@@ -13136,13 +14336,19 @@ pub def CodeGen : class {
                 ptr: string = "%" + p.name + ".ptr";
                 this.emit_named_slot(ptr, p.name, lty);
                 pval: string = this.maybe_clone_value("%p_" + p.name, p.typ);
+                if this.is_non_nil_type(p.typ) {
+                    this.non_nil_vars.push(p.name, true);
+                    if lty.bsize > 0 && lty[lty.bsize - 1] == '*' {
+                        this.emit_nil_ptr_guard(pval, lty, "nil passed to non-nil parameter '" + p.name + ": " + p.typ + "'");
+                    }
+                }
                 this.emit("  store " + lty + " " + pval + ", " + lty + "* " + ptr + ", align 8");
                 // The caller still owns its argument string; a callee
                 // append through this parameter must copy, not mutate
                 // the caller's buffer in place.
                 this.emit_share(pval, p.typ);
                 this.var_ptrs.push(p.name, ptr);
-                this.var_types.push(p.name, p.typ);
+                this.var_types.push(p.name, this.strip_non_nil(p.typ));
                 this.ar_decl_ready.push(p.name, true);
             }
         }
@@ -13157,6 +14363,14 @@ pub def CodeGen : class {
             local_param_names.pushb(p.name);
         }
         locals: vec<Stmt> = this.collect_local_vars(f.body, local_param_names);
+        nil_err_names: hash<string, bool>;
+        this.stmt_has_nil_err_assign(f.body, nil_err_names);
+        foreach _, nen in<vector> nil_err_names.keys() {
+            nptr_e: string = "%" + nen + ".__is_nil";
+            this.emit("  " + nptr_e + " = alloca i1, align 1");
+            this.emit("  store i1 false, i1* " + nptr_e);
+            this.var_nil_ptrs.push(nen, nptr_e);
+        }
         slot_seen: hash<string, int>;
         foreach _, pn0 in<vector> local_param_names { slot_seen.push(pn0, 0); }
         foreach _, loc in<vector> locals {
@@ -13176,13 +14390,14 @@ pub def CodeGen : class {
             // gen_statement rebinds (and restores) per declaration.
             if !this.var_ptrs.isin(loc.name) {
                 this.var_ptrs.push(loc.name, ptr);
-                this.var_types.push(loc.name, loc_t);
+                this.var_types.push(loc.name, this.strip_non_nil(loc_t));
             }
         }
 
         // Arena: names declared in a loop body but read after the loop
         // keep their value alive (the GC does), so their stores are
         // root-promoted instead of being reclaimed by the checkpoint.
+        this.ar_cur_fn_body = f.body;
         this.ar_collect_escapes(f.body);
 
         // Generate statements
@@ -13258,7 +14473,12 @@ pub def CodeGen : class {
             } also c == '%' {
                 j: int = i + 1;
                 while j < n && this.ir_ident_char(line[j]) { j = j + 1; }
-                out = out + this.str_slice2(line, i, j) + suf;
+                tok: string = this.str_slice2(line, i, j);
+                if this.tp_has_prefix(tok, "%class.") || this.tp_has_prefix(tok, "%struct.") || this.tp_has_prefix(tok, "%union.") {
+                    out = out + tok;
+                } else {
+                    out = out + tok + suf;
+                }
                 i = j;
             } else {
                 out = out + c;
@@ -13539,8 +14759,11 @@ pub def CodeGen : class {
                 this.var_ptrs = fresh_ptrs;
                 this.var_types = fresh_types;
                 this.ar_decl_ready = fresh_decl_ready;
+                old_m_nnv: hash<string, bool> = this.non_nil_vars;
+                fresh_m_nnv: hash<string, bool>;
+                this.non_nil_vars = fresh_m_nnv;
 
-                this.current_func_ret = m.ret_type;
+                this.current_func_ret = this.strip_non_nil(m.ret_type);
                 empty_mdefers: vec<Stmt>;
                 this.defer_stack = empty_mdefers;
                 fn_name: string = c.name + "_" + m.name;
@@ -13570,18 +14793,18 @@ pub def CodeGen : class {
                     param_sigs = param_sigs + this.llvm_type(p.typ) + " %p_" + p.name;
                 }
 
-                this.emit("define " + lret + " @" + fn_name + "(" + param_sigs + ") align 64 {");
+                this.emit("define " + lret + " @" + fn_name + "(" + param_sigs + ") nounwind {");
                 this.emit("entry:");
                 this.current_block_terminated = false;
                 this.af_init();
                 if !m.is_static { this.var_types.push("this", c.name); }
-                foreach _, p in<vector> m.params { this.var_types.push(p.name, p.typ); }
+                foreach _, p in<vector> m.params { this.var_types.push(p.name, this.strip_non_nil(p.typ)); }
                 m_pnames_pre: vec<string>;
                 if !m.is_static { m_pnames_pre.pushb("this"); }
                 foreach _, p in<vector> m.params { m_pnames_pre.pushb(p.name); }
                 mlocals_pre: vec<Stmt> = this.collect_local_vars(m.body, m_pnames_pre);
                 foreach _, loc_m in<vector> mlocals_pre {
-                    mloc_tp: string = loc_m.var_type;
+                    mloc_tp: string = this.strip_non_nil(loc_m.var_type);
                     if mloc_tp.bsize == 0 && loc_m.value != null {
                         mloc_tp = this.get_expr_type(loc_m.value);
                     }
@@ -13606,12 +14829,18 @@ pub def CodeGen : class {
                     ptr: string = "%" + p.name + ".ptr";
                     this.emit_named_slot(ptr, p.name, lty);
                     pval: string = this.maybe_clone_value("%p_" + p.name, p.typ);
+                    if this.is_non_nil_type(p.typ) {
+                        this.non_nil_vars.push(p.name, true);
+                        if lty.bsize > 0 && lty[lty.bsize - 1] == '*' {
+                            this.emit_nil_ptr_guard(pval, lty, "nil passed to non-nil parameter '" + p.name + ": " + p.typ + "'");
+                        }
+                    }
                     this.emit("  store " + lty + " " + pval + ", " + lty + "* " + ptr + ", align 8");
                     // Same COW rule as free functions: the caller keeps
                     // ownership of a string argument buffer.
                     this.emit_share(pval, p.typ);
                     this.var_ptrs.push(p.name, ptr);
-                    this.var_types.push(p.name, p.typ);
+                    this.var_types.push(p.name, this.strip_non_nil(p.typ));
                     this.ar_decl_ready.push(p.name, true);
                 }
 
@@ -13641,7 +14870,7 @@ pub def CodeGen : class {
                     this.emit_named_slot(ptr, loc.name, lty);
                     if !this.var_ptrs.isin(loc.name) {
                         this.var_ptrs.push(loc.name, ptr);
-                        this.var_types.push(loc.name, mloc_t);
+                        this.var_types.push(loc.name, this.strip_non_nil(mloc_t));
                     }
                 }
 
@@ -13649,6 +14878,7 @@ pub def CodeGen : class {
                 // loop keep their value alive (the GC does), so their
                 // stores are root-promoted instead of being reclaimed by
                 // the checkpoint.
+                this.ar_cur_fn_body = m.body;
                 this.ar_collect_escapes(m.body);
 
                 // Generate body
@@ -13679,6 +14909,7 @@ pub def CodeGen : class {
                 this.var_ptrs = old_var_ptrs;
                 this.var_types = old_var_types;
                 this.ar_decl_ready = old_decl_ready;
+                this.non_nil_vars = old_m_nnv;
             }
         }
 
@@ -13814,7 +15045,7 @@ pub def CodeGen : class {
 
         this.has_entry = has_main || has_class_main;
         if (has_main || has_class_main) && !this.is_lib {
-            this.emit("define i32 @main(i32 %argc, i8** %argv) align 64 {");
+            this.emit("define i32 @main(i32 %argc, i8** %argv) nounwind {");
             this.emit("entry:");
             this.emit("  call void @leash_gc_init()");
             if this.arena { this.emit("  call void @leasharena_no_poison()"); }
@@ -13841,10 +15072,14 @@ pub def CodeGen : class {
                     }
                 }
             }
-            this.emit("  call void @leash_sh_timepass_init()");
-            this.emit("  %t0 = call i64 @time(i8* null)");
-            this.emit("  %t1 = trunc i64 %t0 to i32");
-            this.emit("  call void @srand(i32 %t1)");
+            if this.uses_timepass {
+                this.emit("  call void @leash_sh_timepass_init()");
+            }
+            if this.uses_rand {
+                this.emit("  %t0 = call i64 @time(i8* null)");
+                this.emit("  %t1 = trunc i64 %t0 to i32");
+                this.emit("  call void @srand(i32 %t1)");
+            }
             // Initialize global variables
             foreach _, g in<vector> prog.globals {
                 if g.init_val != null {
@@ -13953,8 +15188,12 @@ pub def CodeGen : class {
             }
             // Join any spawned workers before flushing buffered output
             // (a worker may still append to the showb buffer).
-            this.emit("  call void @leash_wait_for_workers()");
-            this.emit("  call void @leash_sh_showb_flush()");
+            if this.uses_spawn || this.has_workers {
+                this.emit("  call void @leash_wait_for_workers()");
+            }
+            if this.uses_showb {
+                this.emit("  call void @leash_sh_showb_flush()");
+            }
             this.emit("  call void @leash_gc_shutdown()");
             if main_ret_int {
                 this.emit("  ret i32 %ret32");
@@ -13971,7 +15210,7 @@ pub def CodeGen : class {
         // a library must not hijack the consumer (no signal handlers).
         if this.is_lib {
             this.emit("@leash_init_guard = internal global i1 false");
-            this.emit("define void @leash_init() {");
+            this.emit("define void @leash_init() nounwind {");
             this.emit("entry:");
             this.emit("  %done = load i1, i1* @leash_init_guard");
             this.emit("  br i1 %done, label %out, label %run");
@@ -14120,6 +15359,7 @@ pub def CodeGen : class {
                     "declare i8* @leash_sh_input(i8*)\n" +
                     "declare i64 @leash_sh_parse_int(i8*)\n" +
                     "declare double @leash_sh_parse_float(i8*)\n" +
+                    "declare i32 @leash_sh_take_err()\n" +
                     "declare i8* @leash_gc_alloc_string(i64)\n" +
                     "declare i8* @leash_gc_alloc_string_cap(i64, i64)\n" +
                     "declare i8* @leash_int_to_str_fast(i64)\n" +
@@ -14147,6 +15387,9 @@ pub def CodeGen : class {
                     "declare void @leash_sh_vec_reserve(i8*, i64)\n" +
                     "declare void @leash_sh_vec_reserve_rooted(i8*, i64)\n" +
                     "declare void @leash_sh_vec_remove(i8*, i64, i8*)\n" +
+                    "declare void @leash_rt_oob(i8*, i64, i64) cold noreturn nounwind\n" +
+                    "declare void @leash_rt_div_err(i64) cold noreturn nounwind\n" +
+                    "declare void @leash_rt_nil_err(i8*) cold noreturn nounwind\n" +
                     "declare i8* @leash_bigint_to_str(i8*, i64, i64)\n" +
                     "declare i64 @leash_bigint_parse(i8*, i64, i64, i8*)\n" +
                     "declare i64 @leash_int_from_double_checked(double, i64, i64)\n" +
@@ -14356,7 +15599,7 @@ pub def CodeGen : class {
                 "  store i64 %nb, i64* %pb, align 8\n" +
                 "  %payload = inttoptr i64 %bi to i8*\n";
             header_lines.pushb(
-                "define internal i8* @__leash_ar_alloc(i64 %need) alwaysinline {\n" +
+                "define internal i8* @__leash_ar_alloc(i64 %need) alwaysinline nounwind {\n" +
                 "entry:\n" + ar_head + ar_bump_body +
                 "  call i8* @memset(i8* %payload, i32 0, i64 %need)\n" +
                 "  ret i8* %payload\n" +
@@ -14365,7 +15608,7 @@ pub def CodeGen : class {
                 "  ret i8* %slowr\n" +
                 "}\n\n");
             header_lines.pushb(
-                "define internal i8* @__leash_ar_alloc_nz(i64 %need) alwaysinline {\n" +
+                "define internal i8* @__leash_ar_alloc_nz(i64 %need) alwaysinline nounwind {\n" +
                 "entry:\n" + ar_head + ar_bump_body +
                 "  ret i8* %payload\n" +
                 "slow:\n" +
@@ -14541,12 +15784,12 @@ pub def CodeGen : class {
         // leash_str_concat / int,uint,float are thin LLVM wrappers so
         // the symbols stay single-defined in the LLVM module.
         header_lines.pushb("; Runtime helper: leash_str_concat\n" +
-                    "define i8* @leash_str_concat(i8* %s1, i8* %s2) {\n" +
+                    "define i8* @leash_str_concat(i8* %s1, i8* %s2) nounwind {\n" +
                     "  %r = call i8* @leash_str_concat_ex(i8* %s1, i8* %s2)\n" +
                     "  ret i8* %r\n" +
                     "}\n\n");
         header_lines.pushb("; Runtime helper: leash_float_to_str\n" +
-                    "define i8* @leash_float_to_str(double %n) {\n" +
+                    "define i8* @leash_float_to_str(double %n) nounwind {\n" +
                     "entry:\n" +
                     "  %buf = call i8* @leash_gc_alloc_string_cap(i64 400, i64 400)\n" +
                     "  %fmt = getelementptr inbounds [3 x i8], [3 x i8]* @.fmt_float, i64 0, i64 0\n" +
@@ -14558,17 +15801,20 @@ pub def CodeGen : class {
                     "  ret i8* %buf\n" +
                     "}\n\n");
         header_lines.pushb("; Runtime helper: leash_int_to_str\n" +
-                    "define i8* @leash_int_to_str(i64 %n) {\n" +
+                    "define i8* @leash_int_to_str(i64 %n) nounwind {\n" +
                     "  %r = call i8* @leash_int_to_str_fast(i64 %n)\n" +
                     "  ret i8* %r\n" +
                     "}\n\n");
         header_lines.pushb("; Runtime helper: leash_uint_to_str\n" +
-                    "define i8* @leash_uint_to_str(i64 %n) {\n" +
+                    "define i8* @leash_uint_to_str(i64 %n) nounwind {\n" +
                     "  %r = call i8* @leash_uint_to_str_fast(i64 %n)\n" +
                     "  ret i8* %r\n" +
                     "}\n\n");
 
         if this.body_file != null {
+            if this.stream_fn_active {
+                this.stream_flush_fn(false, "");
+            }
             // Header declarations depend on string constants discovered
             // while emitting bodies, so write them first, then append the
             // body stream without materialising it in memory.

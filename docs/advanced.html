@@ -48,7 +48,7 @@
       <a href="advanced.html" class="current">Standalone pages</a>
       <a href="limitations.html" class="">Known limitations</a>
     </div>
-    <div class="sidenav-foot">Leash 2.4.11</div>
+    <div class="sidenav-foot">Leash 2.5.0</div>
   </aside>
 
   <main class="content" id="main-content">
@@ -66,7 +66,7 @@
           <div class="stat"><div class="value">4 KB</div><div class="label">Lazy initial block</div></div>
           <div class="stat"><div class="value">0xDD</div><div class="label">Reclaim poison byte</div></div>
           <div class="stat"><div class="value">O(blocks)</div><div class="label">Scope release cost</div></div>
-          <div class="stat"><div class="value">2.4.10</div><div class="label">Documentation version</div></div>
+          <div class="stat"><div class="value">2.5.0</div><div class="label">Documentation version</div></div>
         </div>
 
         <div class="table-wrap">
@@ -220,7 +220,7 @@ gc: true</code></pre>
           <table>
             <thead><tr><th>Variable</th><th>Default</th><th>Effect</th></tr></thead>
             <tbody>
-              <tr><td><code>LEASH_ARENA_POISON</code></td><td>on</td><td>Fill reclaimed scope/loop bytes with <code>0xDD</code>. <code>=0</code> disables for peak-speed runs after lifetimes are validated; <code>=1</code> is also accepted.</td></tr>
+              <tr><td><code>LEASH_ARENA_POISON</code></td><td>off in compiled binaries (on in C harness)</td><td>Fill reclaimed scope/loop bytes with <code>0xDD</code> in the C poison harness. Compiled programs call <code>leasharena_no_poison()</code> at startup so surviving raw pointers stay valid.</td></tr>
               <tr><td><code>LEASH_ARENA_VERIFY</code></td><td>on</td><td>Frame-exit verification: check registered global/static pointer slots before every scope pop or loop reset and abort on a pointer into the frame being reclaimed. <code>=0</code> disables.</td></tr>
               <tr><td><code>LEASH_ARENA_ESCAPE_SNAPSHOT</code></td><td>on</td><td>Byte snapshots of reclaimed blocks for staging reads. Snapshots are invalidated on address-range reuse; all staging reads share one snapshot image. <code>=0</code> disables.</td></tr>
               <tr><td><code>LEASH_ARENA_STATS</code></td><td>off</td><td><code>=1</code> prints at shutdown: <code>Arena stats: scope peak N block bytes (now X in Y blocks), payload P | root peak M block bytes (now R in S blocks), payload Q</code>. Scope peak is reclaimed at every exit; root peak is the program's permanent footprint.</td></tr>
@@ -315,7 +315,7 @@ LEASH_ARENA_POISON=0 LEASH_ARENA_STATS=1 leash run myprogram.lsh</code></pre>
         <h3 id="migration">Migration guide: GC to arena</h3>
 
         <div class="steps">
-          <div class="step"><h3>Build with full checks</h3><p>Remove any <code>--gc</code> / <code>gc: true</code> override. Run with <code>LEASH_ARENA_POISON=1</code>, <code>LEASH_ARENA_VERIFY=1</code> and <code>LEASH_ARENA_ESCAPE_SNAPSHOT=1</code> (all on by default) and enable <code>LEASH_ARENA_STATS=1</code> to see scope and root peaks.</p></div>
+          <div class="step"><h3>Build with full checks</h3><p>Remove any <code>--gc</code> / <code>gc: true</code> override. Run with <code>LEASH_ARENA_VERIFY=1</code> and <code>LEASH_ARENA_ESCAPE_SNAPSHOT=1</code> (both on by default; rewind-poisoning is tested by the C harness because compiled binaries call <code>leasharena_no_poison()</code> at startup) and enable <code>LEASH_ARENA_STATS=1</code> to see scope and root peaks.</p></div>
           <div class="step"><h3>Fix audit errors, do not suppress them</h3><p>Return values instead of storing frame-locals into caller-owned aggregates. Replace raw pointers with owned values or root storage. Union payloads with heap variants are rooted automatically before boxing.</p></div>
           <div class="step"><h3>Account for the global-store difference</h3><p>After <code>g = v</code>, <code>v</code> and <code>g</code> share the root copy in the arena; in GC mode <code>v</code> kept the old vector. If your code relies on the GC behavior, keep the old value explicitly.</p></div>
           <div class="step"><h3>Measure, then tune</h3><p>Compare with cleared <code>~/.leash/shcache</code> and <code>~/.leash/ircache</code>, and interleaved runs. Use O2+/O3+ for exact reserves and compact hash nodes. Only disable poison or snapshots for a final peak-speed measurement after lifetimes are validated.</p></div>
@@ -326,7 +326,7 @@ LEASH_ARENA_POISON=0 LEASH_ARENA_STATS=1 leash run myprogram.lsh</code></pre>
 
         <h2 id="error-handling">Error handling and safety</h2>
 
-        <p>Leash prioritizes developer experience with helpful diagnostics: static type checking, smart error tips, runtime union checks, and unique error codes for every warning. Safe code cannot form a dangling reference, read freed memory, or mutate through an implicit borrow &mdash; checked at compile time with no annotation burden.</p>
+        <p>Leash prioritizes developer experience with helpful diagnostics: static type checking, smart error tips, runtime union checks, and unique error codes for every warning. Safe code cannot form a dangling reference, read freed memory, or mutate through an implicit borrow &mdash; checked at compile time with no annotation burden. Fallible builtins return <code>nil</code> on error (never a silent default <code>0</code>), <code>!Type</code> enforces non-nilability at compile time and runtime, and <code>--aggresive-checker</code> / <code>-agck</code> warns about any remaining unchecked input, pop, division, index, cast, or dynamic <code>exec()</code> call.</p>
 
         <h3 id="implicit-borrow">The implicit borrow checker</h3>
 

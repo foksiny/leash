@@ -26,6 +26,16 @@ export function codeActionsHandler(
             const action = makeCastAction(uri, pos, diag, typeMatch[1]);
             if (action) actions.push(action);
         }
+        const suggestMatch = /Did you mean '([A-Za-z_][A-Za-z0-9_]*)'\?/.exec(message);
+        if (suggestMatch) {
+            const action = makeSuggestionAction(uri, pos, diag, suggestMatch[1]);
+            if (action) actions.push(action);
+        }
+        const nilGuardMatch = /Add an `if ([A-Za-z_][A-Za-z0-9_]*) == nil` check/.exec(message);
+        if (nilGuardMatch) {
+            const action = makeNilGuardAction(uri, pos, diag, nilGuardMatch[1]);
+            if (action) actions.push(action);
+        }
     }
 
     return actions;
@@ -108,6 +118,43 @@ function makeCastAction(uri: string, pos: TextPositioner, diag: Diagnostic, targ
         edit: {
             changes: {
                 [uri]: [{ range: { start: insertAt, end: insertAt }, newText: ` (${typeName})` }]
+            }
+        }
+    };
+}
+
+function makeSuggestionAction(uri: string, pos: TextPositioner, diag: Diagnostic, suggestion: string): CodeAction | null {
+    const start = diag.range.start;
+    const end = diag.range.end;
+    const lineText = pos.lineText(start.line);
+    if (start.line !== end.line || end.character <= start.character) return null;
+    const current = lineText.slice(start.character, end.character);
+    if (!current || current === suggestion) return null;
+    return {
+        title: `Replace '${current}' with '${suggestion}'`,
+        kind: CodeActionKind.QuickFix,
+        diagnostics: [diag],
+        edit: {
+            changes: {
+                [uri]: [{ range: diag.range, newText: suggestion }]
+            }
+        }
+    };
+}
+
+function makeNilGuardAction(uri: string, pos: TextPositioner, diag: Diagnostic, varName: string): CodeAction | null {
+    const line = diag.range.start.line;
+    const lineText = pos.lineText(line);
+    const indent = /^(\s*)/.exec(lineText)?.[1] ?? '';
+    const insertAt: Position = { line, character: 0 };
+    const snippet = `${indent}if ${varName} == nil {\n${indent}    return;\n${indent}}\n`;
+    return {
+        title: `Add \`if ${varName} == nil\` guard`,
+        kind: CodeActionKind.QuickFix,
+        diagnostics: [diag],
+        edit: {
+            changes: {
+                [uri]: [{ range: { start: insertAt, end: insertAt }, newText: snippet }]
             }
         }
     };

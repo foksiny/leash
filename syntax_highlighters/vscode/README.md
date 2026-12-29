@@ -8,7 +8,7 @@ This extension provides syntax highlighting and a full Language Server for the L
 - **Semantic Tokens**: Precise, tokenizer-driven coloring for types, functions, locals, globals, enum members, macro uses, native bindings and `use` imports, on top of the TextMate grammar.
 - **Diagnostics**: Real-time errors and warnings from the official Leash compiler (`leash check`), with exact ranges, tips and notes. Arena lifetime diagnostics (`W_ARENA_LIFETIME` / `E_ARENA_LIFETIME`) are shown with source snippets, explanations and fix hints. Configurable trigger mode (`onType` / `onSave` / `onOpen`), debounce and verbose output.
 - **Restricted Literal Types**: highlights and documents `def Name : type 1, 2, "ok", nil;` declarations.
-- **Quick Fixes**: Add missing `;`, remove `let`/`var`, and wrap expressions in a cast.
+- **Quick Fixes**: Add missing `;`, remove `let`/`var`, wrap expressions in a cast, and apply compiler `Did you mean` suggestions.
 - **Hover**: Documentation and signatures for functions, methods, types, fields, enum members, parameters, locals, globals, imports, built-ins and keywords — including `@from` native bindings.
 - **Go to Definition / Go to Type Definition**: Across files, `use` imports, `::` enum member access, `.` member access and call sites (including `Person.new(...)` style constructor calls).
 - **Find All References / Document Highlight / Rename**: Kind-aware matching (function calls, member access, type usage, enum members, locals scoped to their enclosing function) with rename preview.
@@ -34,7 +34,7 @@ This extension provides syntax highlighting and a full Language Server for the L
 ## Installation
 
 ### Method 1: Packaged Extension
-1. Run `npm install && npm run package` to produce `leash-2.4.11.vsix`.
+1. Run `npm install && npm run package` to produce `leash-2.5.0.vsix`.
 2. Install it in VS Code (Extensions view -> `...` -> `Install from VSIX...`).
 
 ### Method 2: Manual Development Setup

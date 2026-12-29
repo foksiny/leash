@@ -1,7 +1,7 @@
 import { Hover, MarkupKind, Position } from 'vscode-languageserver';
 import { WorkspaceIndex } from '../index';
 import { resolveWordAt } from './resolve';
-import { symbolToMarkdown, BUILTIN_DOCS } from '../builtins';
+import { symbolToMarkdown, BUILTIN_DOCS, KEYWORD_DOCS } from '../builtins';
 import { relativePath, uriToFsPath } from '../util';
 import { LshSymbol } from '../types';
 
@@ -21,7 +21,7 @@ export function hoverHandler(index: WorkspaceIndex, uri: string, position: Posit
             markdown = builtinMarkdown(resolved.builtin ?? { sig: word, desc: '' });
             break;
         case 'keyword':
-            markdown = `**Keyword**: \`${word}\`  \n___  \n${BUILTIN_DOCS[word] ?? KEYWORD_DOC(word)}`;
+            markdown = `**Keyword**: \`${word}\`  \n___  \n${KEYWORD_DOCS[word] ?? BUILTIN_DOCS[word]?.desc ?? ''}`;
             break;
         case 'local':
         case 'param':
@@ -44,11 +44,6 @@ export function hoverHandler(index: WorkspaceIndex, uri: string, position: Posit
         },
         range
     };
-}
-
-function KEYWORD_DOC(word: string): string {
-    const { KEYWORD_DOCS } = require('../builtins') as typeof import('../builtins');
-    return KEYWORD_DOCS[word] ?? '';
 }
 
 function builtinMarkdown(b: { sig: string; desc: string; detail?: string }): string {

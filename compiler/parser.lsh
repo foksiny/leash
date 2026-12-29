@@ -168,6 +168,8 @@ pub def Parser : class {
             }
         } else {
             show("parse error: expected '|' or '{' after macro parameters");
+            show("  help: Use `|>` for a single-expression macro body, or `\{ ... \}` for a block body.");
+            show("  example: def twice : macro(x) |> x + x;");
         }
         md: MacroDef = MacroDef {};
         md.name = mname.val;
@@ -320,8 +322,56 @@ pub def Parser : class {
         this.last_err_msg = err_msg;
         if !this.quiet && !this.fatal {
             show("parse error: ", err_msg, " at line ", tok.line, ":", tok.col, " (got ", Tok.name(tok.kind), " '", tok.val, "')");
+            this.show_consume_hint(kind, tok);
         }
         return tok;
+    }
+
+    pub fnc show_consume_hint(expected int, got Token) : void {
+        if expected == Tok.RPAREN {
+            show("  why: An opening '(' has no matching ')', or an argument/expression ended early.");
+            show("  help: Add the missing ')' before this token.");
+            return;
+        }
+        if expected == Tok.RBRACE {
+            show("  why: A block started with '{' but was not closed.");
+            show("  help: Add a matching '}' at the end of the block.");
+            return;
+        }
+        if expected == Tok.RBRACKET {
+            show("  why: An index/type/list started with '[' but was not closed.");
+            show("  help: Add the missing ']'.");
+            return;
+        }
+        if expected == Tok.SEMI {
+            show("  why: Leash expected the end of this statement here.");
+            show("  help: Add ';' if you want an explicit terminator, or move the next statement to a new line.");
+            return;
+        }
+        if expected == Tok.COLON {
+            show("  why: Leash uses ':' to separate a name from its type or a label from its value.");
+            show("  help: Add ':' where the type/value label is expected.");
+            show("  example: name: string = \"Ada\";");
+            return;
+        }
+        if expected == Tok.IDENT {
+            show("  why: A name is required here (variable, function, field, or type name).");
+            show("  help: Use an identifier like `name`, `count`, or `my_value`.");
+            return;
+        }
+        if expected == Tok.LBRACE {
+            show("  why: A block body is required here.");
+            show("  help: Wrap the statements in '\{ ... \}'.");
+            show("  example: fnc main() \{");
+            show("             show(\"hello\");");
+            show("           \}");
+            return;
+        }
+        if got.kind == Tok.EOF {
+            show("  why: The file ended before this construct was complete.");
+            show("  help: Check for a missing closing delimiter or unfinished statement near the end of the file.");
+            return;
+        }
     }
 
     // python-style token type names for parity diagnostics
@@ -403,7 +453,8 @@ pub def Parser : class {
     // <what>, but found '<tok>'` (fatal).
     pub fnc sep_fatal(close_ch string, what string) : void {
         at: Token = this.current();
-        this.raise_fatal("Expected ',' or '" + close_ch + "' to separate items in " + what + ", but found '" + at.val + "'", "", at);
+        tip: string = "Separate items with ',' or close the " + what + " with '" + close_ch + "'.";
+        this.raise_fatal("Expected ',' or '" + close_ch + "' to separate items in " + what + ", but found '" + at.val + "'", tip, at);
     }
 
     // Shared nesting-depth guard (python _enter parity): one counter backs
@@ -502,6 +553,12 @@ pub def Parser : class {
                 // Python spells fnc types "fnc(...) : R" — match exactly
                 t = t + " : " + this.parse_type();
             }
+            return t;
+        }
+
+        // Non-nilable type modifier: !T (forbids nil at compile and runtime)
+        if this.match_tok(Tok.NOT) {
+            t = "!" + this.parse_type();
             return t;
         }
 
@@ -608,6 +665,8 @@ pub def Parser : class {
                 // identical across the two compilers.
                 if t == "pointer" && gargs.size == 1 {
                     t = "*" + gargs.get(0);
+                } also t == "nonil" && gargs.size == 1 {
+                    t = "!" + gargs.get(0);
                 } else {
                     t = t + "<" + gargs.get(0);
                     gi: int = 1;
@@ -1364,10 +1423,38 @@ pub def Parser : class {
                 }
                 // sizeof/typeof take a type-or-expression argument
                 if name == "sizeof" || name == "typeof" {
+                    st_pos: int = this.pos;
+                    st_quiet: bool = this.quiet;
+                    st_errs: int = this.parse_errs;
+                    st_fail: bool = this.parse_fail;
+                    st_last: string = this.last_err_msg;
+                    st_fatal: bool = this.fatal;
+                    st_fmsg: string = this.fatal_msg;
+                    st_ftip: string = this.fatal_tip;
+                    st_fline: int = this.fatal_line;
+                    st_fcol: int = this.fatal_col;
+                    st_ks: bool = this.keep_sized;
+                    this.quiet = true;
                     this.keep_sized = true;
                     type_text: string = this.parse_type();
-                    this.keep_sized = false;
-                    args.pushb(Expr.make_string(type_text));
+                    this.keep_sized = st_ks;
+                    this.quiet = st_quiet;
+                    if !this.fatal && this.parse_errs == st_errs && this.check(Tok.RPAREN) && type_text.bsize > 0 {
+                        this.consume(Tok.RPAREN, "expected ')' after " + name + " argument");
+                        args.pushb(Expr.make_string(type_text));
+                        return Expr.make_call(name, args);
+                    }
+                    this.pos = st_pos;
+                    this.parse_errs = st_errs;
+                    this.parse_fail = st_fail;
+                    this.last_err_msg = st_last;
+                    this.fatal = st_fatal;
+                    this.fatal_msg = st_fmsg;
+                    this.fatal_tip = st_ftip;
+                    this.fatal_line = st_fline;
+                    this.fatal_col = st_fcol;
+                    this.keep_sized = st_ks;
+                    args.pushb(this.parse_expression(Precedence.LOWEST));
                     this.consume(Tok.RPAREN, "expected ')' after " + name + " argument");
                     return Expr.make_call(name, args);
                 }
@@ -1435,6 +1522,18 @@ pub def Parser : class {
         this.parse_fail = true;
         if !this.quiet {
             show("parse error: unexpected token in expression: ", Tok.name(tok.kind), " '", tok.val, "' at ", tok.line, ":", tok.col);
+            if tok.kind == Tok.RBRACE {
+                show("  why: An expression ended early, or there is an extra '}' closing a block.");
+                show("  help: Check the expression before this line, or remove the extra '}'.");
+            } also tok.kind == Tok.RPAREN {
+                show("  why: An expression ended early, or there is an extra ')'.");
+                show("  help: Check for a missing operand/function name, or remove the extra ')'.");
+            } also tok.kind == Tok.EOF {
+                show("  why: The file ended in the middle of an expression.");
+                show("  help: Finish the expression or remove the incomplete line.");
+            } else {
+                show("  help: Check for a missing operator, a misspelled keyword, or a value before this token.");
+            }
         }
         this.pos = this.pos + 1;
         return Expr.make_nil();
@@ -2199,6 +2298,7 @@ pub def Parser : class {
                     default_b = this.parse_block();
                 } else {
                     show("parse error: expected 'case' or 'default' in switch");
+                    show("  help: Inside `switch` use `case <value> \{ ... \}` or `default \{ ... \}`.");
                     this.pos = this.pos + 1;
                 }
             }
@@ -3432,6 +3532,13 @@ pub def Parser : class {
             }
 
             show("parse error: unexpected top-level token: ", Tok.name(tok.kind), " '", tok.val, "' at ", tok.line, ":", tok.col);
+            show("  why: Top level only accepts declarations like `fnc`, `def`, `class`, `struct`, `enum`, `union`, `use`, or a global variable.");
+            show("  help: If this is executable code, put it inside `fnc main() \{ ... \}`. If it's a declaration, check the keyword/spelling.");
+            if tok.kind == Tok.IDENT {
+                show("  example: fnc main() \{");
+                show("             // your code here");
+                show("           \}");
+            }
             this.pos = this.pos + 1;
         }
     }

@@ -8,7 +8,7 @@ use leashed::*;
 // Single source of truth for the release version. Bump discipline:
 // README, docs badges, CHANGELOG.
 fnc leash_version() : string {
-    return "2.4.15";
+    return "2.5.0";
 }
 
 // Prefix test (no stdlib dependency this early in main.lsh).
@@ -410,6 +410,7 @@ fnc print_usage() : void {
     show("  rm <name>...            Remove globally installed binaries (asks first; empty answer means yes)");
     show("  update                Check for updates and pull the latest source");
     show("  self-host             3-stage bootstrap + fixed-point check");
+    show("  guide [topic|search]  Built-in Leash docs (try: leash guide --list)");
     show("  <file.lsh>            Shorthand for 'leash compile <file.lsh>'");
     show("  version / --version   Print version information");
     show("  help [command]        Show help, optionally for one command");
@@ -417,6 +418,7 @@ fnc print_usage() : void {
     show("Global Options:");
     show("  --target <target>                Cross-compile target: linux64, linux32, linux-arm, win64, macos, macos-arm, jvm");
     show("  --check                          Type-check only, do not produce output");
+    show("  --aggresive-checker / -agck      Run all safety checks and suggest fixes for every potential unsafety");
     show("  --warnings-as-errors / -oe       Treat warnings as errors");
     show("  --opt <level> / -O<level>        Optimization level: 0, 1, 2, 3, 4, s (size), z (aggressive size)");
     show("  -l<lib>                          Link a native library (repeatable), e.g. -lraylib");
@@ -475,10 +477,12 @@ fnc print_command_help(topic string) : bool {
         return true;
     }
     if topic == "check" {
-        show("check <file.lsh>");
+        show("check <file.lsh> [--aggresive-checker | -agck] [--warnings-as-errors | -oe]");
         show("");
         show("Type-check a Leash source file without compiling. Reports all");
         show("errors and warnings that would be raised during a full compile.");
+        show("Add -agck to audit unchecked fallible calls (getint/getfloat/getstruct/get/File.open),");
+        show("unchecked popb/popf, divisions, indices, casts, dynamic exec(), and unsafe/nogc.");
         return true;
     }
     if topic == "init" {
@@ -527,6 +531,18 @@ fnc print_command_help(topic string) : bool {
         show("Build the self-hosted compiler in three stages (Python -> stage1 ->");
         show("stage2 -> stage3), verify the fixed point (Stage 2 IR == Stage 3 IR)");
         show("and install bin/leashc. Requires a repository checkout.");
+        return true;
+    }
+    if topic == "guide" || topic == "docs" {
+        show("guide [--list|--stuff] [topic|search]");
+        show("");
+        show("Show built-in Leash language docs from the compiler itself.");
+        show("Use --list/--stuff to see topics, or pass a topic/search term.");
+        show("Examples:");
+        show("  leash guide");
+        show("  leash guide --list");
+        show("  leash guide strings");
+        show("  leash guide errors");
         return true;
     }
     return false;
@@ -751,12 +767,14 @@ fnc cmd_run(args string[]) : int {
         pi = pi + 1;
     }
 
-    // -tfs applies to both run modes (project + file)
+    // -tfs and -agck apply to both run modes (project + file)
     r_tfs: bool = false;
+    r_agck: bool = false;
     r_verbose: bool = false;
     tsi: int = 2;
     while tsi < sep_idx {
         if args[tsi] == "--treat-from-as-safe" || args[tsi] == "-tfs" { r_tfs = true; }
+        if args[tsi] == "--aggresive-checker" || args[tsi] == "--aggressive-checker" || args[tsi] == "-agck" { r_agck = true; }
         tsi = tsi + 1;
     }
 
@@ -839,6 +857,7 @@ fnc cmd_run(args string[]) : int {
         drv: CompilerDriver = CompilerDriver.make();
         drv.self_path = args[0];
         drv.treat_from_safe = r_tfs;
+        drv.aggressive_check = r_agck;
         foreach _, d in<vector> extra_dirs { drv.add_import_dir(d); }
         p_arena: bool = true;   // default memory layout
         if cfg.isin("arena") {
@@ -905,6 +924,7 @@ fnc cmd_run(args string[]) : int {
     drv2: CompilerDriver = CompilerDriver.make();
     drv2.self_path = args[0];
     drv2.treat_from_safe = r_tfs;
+    drv2.aggressive_check = r_agck;
     foreach _, d2 in<vector> extra_dirs { drv2.add_import_dir(d2); }
     rc2: int = drv2.compile_file(operand, tmp2, false, true, prog_args, opt_level, false, empty_libs_global(), r_verbose, false, false, r_target, r_ngc, r_static, "", r_autofree, r_arena);
     cleanup_temp(tmp2);
@@ -1444,6 +1464,7 @@ fnc cmd_rm(args string[]) : int {
         show("  ", t);
     }
     ans: string = get("Remove these file(s)? [Y/n] ");
+    if ans.bsize == 0 { ans = ""; }
     norm: string = str_lower_ascii(xstrip_ws(ans));
     if norm.bsize != 0 && norm != "y" && norm != "yes" {
         show("Cancelled.");
@@ -1736,7 +1757,7 @@ fnc cmd_dbg(args string[]) : int {
     }
     rc: int = drv.compile_file(target_file, tmp, false, false, "", opt_level, false, empty_libs_global(), false, false, true, "", d_ngc, false, "", false, d_arena);
     if rc != 0 {
-        exec("rm -f " + tmp, nil);
+        exec("rm -f " + Path.shq(tmp), nil);
         return rc;
     }
 
@@ -1751,15 +1772,357 @@ fnc cmd_dbg(args string[]) : int {
         dbg_cmd = dbg_cmd + " " + prog_args;
     }
     rc2: int = xrun(dbg_cmd);
-    exec("rm -f " + tmp, nil);
+    exec("rm -f " + Path.shq(tmp), nil);
     return rc2;
 }
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// guide — built-in language docs
+// ---------------------------------------------------------------------------
 
-// ---------------------------------------------------------------------------
-// main dispatch
-// ---------------------------------------------------------------------------
+fnc guide_contains(hay string, needle string) : bool {
+    if needle.bsize == 0 { return true; }
+    h: string = str_lower_ascii(hay);
+    n: string = str_lower_ascii(needle);
+    if n.bsize > h.bsize { return false; }
+    i: int = 0;
+    while i <= h.bsize - n.bsize {
+        ok: bool = true;
+        j: int = 0;
+        while j < n.bsize {
+            if h[i + j] != n[j] { ok = false; stop; }
+            j = j + 1;
+        }
+        if ok { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+fnc guide_topic(id string, title string, summary string, tags string) : void {
+    show("  ", id);
+    show("    ", title, " — ", summary);
+}
+
+fnc guide_list() : void {
+    show("Leash guide topics (use: leash guide <topic|search>)");
+    show("");
+    guide_topic("start", "Getting started", "minimal program, compile/run/check", "hello main run compile");
+    guide_topic("types", "Types and variables", "ints/floats/string/bool, declarations, casts", "int float string bool let type cast");
+    guide_topic("functions", "Functions", "fnc syntax, args, returns, methods", "fnc function return param");
+    guide_topic("control", "Control flow", "if/also/else, loops, switch, for", "if else while for switch loop stop skip");
+    guide_topic("strings", "Strings and chars", "literals, escapes, interpolation, indexing", "string char escape interpolation format");
+    guide_topic("collections", "Collections", "vec/hash/arrays and common operations", "vec hash array list map");
+    guide_topic("structs", "Structs/classes/enums", "custom data types and methods", "struct class enum union field method");
+    guide_topic("errors", "Errors and diagnostics", "how to read errors and fix common mistakes", "error warning help debug syntax");
+    guide_topic("cli", "CLI", "compile/run/check/build/init/pkg flags", "cli command flags build run check");
+    show("");
+    show("Tip: `leash guide errors` explains how to read compiler messages.");
+}
+
+fnc guide_show(topic string) : bool {
+    t: string = str_lower_ascii(xstrip_ws(topic));
+    if t == "start" || t == "getting-started" || t == "hello" {
+        show("Guide: Getting started");
+        show("");
+        show("A Leash program starts in `main`.");
+        show("");
+        show("  fnc main() \{");
+        show("      show(\"Hello, Leash!\");");
+        show("  \}");
+        show("");
+        show("Run it:");
+        show("  leash run hello.lsh");
+        show("Compile it:");
+        show("  leash compile hello.lsh to hello");
+        show("Check without building:");
+        show("  leash check hello.lsh");
+        return true;
+    }
+    if t == "types" || t == "vars" || t == "variables" {
+        show("Guide: Types and variables");
+        show("");
+        show("Common types: int, int<64>, uint, float, bool, char, string.");
+        show("");
+        show("  name: string = \"Ada\";");
+        show("  age: int = 20;");
+        show("  pi: float = 3.14;");
+        show("  ok := true;          // inferred type");
+        show("");
+        show("Conversions:");
+        show("  n := toint(\"42\");");
+        show("  s := tostring(n);");
+        show("  x := scast(int, 3.9); // checked/runtime-safe cast where applicable");
+        return true;
+    }
+    if t == "functions" || t == "fnc" || t == "function" {
+        show("Guide: Functions");
+        show("");
+        show("  fnc add(a int, b int) : int \{");
+        show("      return a + b;");
+        show("  \}");
+        show("");
+        show("  fnc main() \{");
+        show("      show(add(2, 3));");
+        show("  \}");
+        show("");
+        show("Notes:");
+        show("  - Parameter types come after parameter names.");
+        show("  - Return type comes after `:`.");
+        show("  - Use `void`/no value return for side-effect-only functions.");
+        return true;
+    }
+    if t == "control" || t == "flow" || t == "if" || t == "loop" || t == "switch" {
+        show("Guide: Control flow");
+        show("");
+        show("  if x > 0 \{ show(\"positive\"); \}");
+        show("  also x == 0 \{ show(\"zero\"); \}");
+        show("  else \{ show(\"negative\"); \}");
+        show("");
+        show("  i: int = 0;");
+        show("  while i < 3 \{ show(i); i = i + 1; \}");
+        show("");
+        show("  switch x \{");
+        show("      case 1, 2 \{ show(\"small\"); \}");
+        show("      default \{ show(\"other\"); \}");
+        show("  \}");
+        return true;
+    }
+    if t == "strings" || t == "string" || t == "char" {
+        show("Guide: Strings and chars");
+        show("");
+        show("  s := \"hello\";");
+        show("  c: char = 'A';");
+        show("  msg := \"name=\{s\}\";   // interpolation");
+        show("");
+        show("Escapes: \\n \\t \\r \\\" \\\\ \\0(not allowed in strings)");
+        show("Useful: s.size, s.bsize, s.start(n), s.end(n), tostring(...), cstr/lstr.");
+        return true;
+    }
+    if t == "collections" || t == "vec" || t == "hash" || t == "array" {
+        show("Guide: Collections");
+        show("");
+        show("  v: vec<int>;");
+        show("  v.pushb(10);");
+        show("  v.pushb(20);");
+        show("  show(v.get(0));");
+        show("");
+        show("  h: hash<string, int>;");
+        show("  h.push(\"a\", 1);");
+        show("  if h.isin(\"a\") \{ show(h[\"a\"]); \}");
+        show("");
+        show("Arrays use `[T; N]` / literals where appropriate; see language-guide docs for details.");
+        return true;
+    }
+    if t == "structs" || t == "class" || t == "enum" || t == "union" || t == "types2" {
+        show("Guide: Structs, classes, enums");
+        show("");
+        show("  def Point : struct \{");
+        show("      x: int;");
+        show("      y: int;");
+        show("  \}");
+        show("");
+        show("  p := Point \{ x: 1, y: 2 \};");
+        show("  show(p.x);");
+        show("");
+        show("Use `class` for methods/inheritance, `enum` for named variants, `union` for tagged alternatives.");
+        return true;
+    }
+    if t == "errors" || t == "diagnostics" || t == "debug" {
+        show("Guide: Reading errors");
+        show("");
+        show("Leash diagnostics try to answer: what happened, why, and how to fix it.");
+        show("");
+        show("Read in this order:");
+        show("  1. The first `error:` line (the direct problem).");
+        show("  2. `why:` (the rule Leash is enforcing).");
+        show("  3. `help:` / `example:` (a concrete fix).");
+        show("");
+        show("Common fixes:");
+        show("  - Undefined name: check spelling; Leash may suggest `Did you mean ...`.");
+        show("  - Parse error: look for a missing ')', '}', '\"', or a keyword in the wrong place.");
+        show("  - No `main`: add `fnc main() \{ ... \}` or build as a library.");
+        show("");
+        show("Useful commands:");
+        show("  leash check file.lsh      # fastest way to see diagnostics");
+        show("  leash guide <topic>      # built-in language help");
+        return true;
+    }
+    if t == "cli" || t == "commands" || t == "command" {
+        show("Guide: CLI");
+        show("");
+        show("  leash run file.lsh           # compile and run");
+        show("  leash check file.lsh         # diagnostics only");
+        show("  leash compile file.lsh to x  # build binary");
+        show("  leash init myapp             # scaffold project");
+        show("  leash build                  # build config.lshc project");
+        show("  leash guide --list           # list built-in docs");
+        show("");
+        show("Useful flags: --target, -O0..-O4/-Os/-Oz, --emit-llvm, --verbose, -tfs.");
+        return true;
+    }
+    return false;
+}
+
+fnc guide_matches(q string, index string) : bool {
+    if guide_contains(index, q) { return true; }
+    // Also match when the query contains a topic keyword.
+    words: vec<string>;
+    cur: string = "";
+    i: int = 0;
+    while i <= index.bsize {
+        if i == index.bsize || index[i] == ' ' {
+            if cur.bsize > 0 { words.pushb(cur); }
+            cur = "";
+        } else {
+            cur = cur + index[i];
+        }
+        i = i + 1;
+    }
+    foreach _, w in<vector> words {
+        if w.bsize >= 3 && guide_contains(q, w) { return true; }
+    }
+    return false;
+}
+
+fnc guide_search(query string) : int {
+    q: string = xstrip_ws(query);
+    if q.bsize == 0 {
+        guide_list();
+        return 0;
+    }
+    // Direct topic name first.
+    if guide_show(q) { return 0; }
+
+    show("Leash guide results for: ", q);
+    show("");
+    found: int = 0;
+    // Lightweight topic index search (id + title + tags baked into one string).
+    if guide_matches(q, "start getting-started hello minimal program compile run check main") {
+        guide_topic("start", "Getting started", "minimal program, compile/run/check", ""); found = found + 1;
+    }
+    if guide_matches(q, "types vars variables int float string bool cast toint tostring scast") {
+        guide_topic("types", "Types and variables", "ints/floats/string/bool, declarations, casts", ""); found = found + 1;
+    }
+    if guide_matches(q, "functions fnc function return param argument method") {
+        guide_topic("functions", "Functions", "fnc syntax, args, returns, methods", ""); found = found + 1;
+    }
+    if guide_matches(q, "control flow if also else while for loop switch case stop skip") {
+        guide_topic("control", "Control flow", "if/also/else, loops, switch, for", ""); found = found + 1;
+    }
+    if guide_matches(q, "strings string char escape interpolation quote format") {
+        guide_topic("strings", "Strings and chars", "literals, escapes, interpolation, indexing", ""); found = found + 1;
+    }
+    if guide_matches(q, "collections vec hash array list map push get isin") {
+        guide_topic("collections", "Collections", "vec/hash/arrays and common operations", ""); found = found + 1;
+    }
+    if guide_matches(q, "structs class enum union field method data type") {
+        guide_topic("structs", "Structs/classes/enums", "custom data types and methods", ""); found = found + 1;
+    }
+    if guide_matches(q, "errors diagnostics debug syntax parse why help example") {
+        guide_topic("errors", "Errors and diagnostics", "how to read errors and fix common mistakes", ""); found = found + 1;
+    }
+    if guide_matches(q, "cli command flags build run check install pkg init") {
+        guide_topic("cli", "CLI", "compile/run/check/build/init/pkg flags", ""); found = found + 1;
+    }
+    if found == 0 {
+        show("No guide topic matched '", q, "'.");
+        show("Try: leash guide --list");
+        return 1;
+    }
+    show("");
+    show("Open a topic with: leash guide <topic>");
+    return 0;
+}
+
+fnc cmd_guide(args string[]) : int {
+    if args.size < 3 {
+        guide_list();
+        return 0;
+    }
+    q: string = args[2];
+    if q == "--list" || q == "--stuff" || q == "list" || q == "topics" {
+        guide_list();
+        return 0;
+    }
+    if q == "--help" || q == "-h" {
+        print_command_help("guide");
+        return 0;
+    }
+    // Join remaining args as a search phrase.
+    qi: int = 3;
+    while qi < args.size {
+        q = q + " " + args[qi];
+        qi = qi + 1;
+    }
+    return guide_search(q);
+}
+
+
+fnc cli_edit_dist(a string, b string) : int {
+    if a == b { return 0; }
+    al: int = a.bsize; bl: int = b.bsize;
+    if al == 0 { return bl; }
+    if bl == 0 { return al; }
+    prev: vec<int>; cur: vec<int>;
+    j: int = 0;
+    while j <= bl { prev.pushb(j); cur.pushb(0); j = j + 1; }
+    i: int = 1;
+    while i <= al {
+        cur.set(0, i);
+        j = 1;
+        while j <= bl {
+            cost: int = a[i - 1] == b[j - 1] ? 0 : 1;
+            best: int = prev.get(j) + 1;
+            m2: int = cur.get(j - 1) + 1;
+            m3: int = prev.get(j - 1) + cost;
+            if m2 < best { best = m2; }
+            if m3 < best { best = m3; }
+            cur.set(j, best);
+            j = j + 1;
+        }
+        tmpv: vec<int> = prev;
+        prev = cur;
+        cur = tmpv;
+        i = i + 1;
+    }
+    return prev.get(bl);
+}
+
+fnc cli_closest(name string, cands vec<string>) : string {
+    best: string = ""; best_d: int = 1000000;
+    lim: int = name.bsize / 3;
+    if lim < 2 { lim = 2; }
+    foreach _, c in<vector> cands {
+        d: int = cli_edit_dist(name, c);
+        if d < best_d && d <= lim { best_d = d; best = c; }
+    }
+    return best;
+}
+
+fnc suggest_flag(flag string) : string {
+    flags: vec<string>;
+    flags.pushb("--emit-llvm"); flags.pushb("--check"); flags.pushb("--verbose");
+    flags.pushb("--aggresive-checker"); flags.pushb("--aggressive-checker"); flags.pushb("-agck");
+    flags.pushb("--warnings-as-errors"); flags.pushb("--treat-from-as-safe");
+    flags.pushb("--target"); flags.pushb("--opt"); flags.pushb("--gc"); flags.pushb("--arena");
+    flags.pushb("--autofree"); flags.pushb("--no-garbage-collector"); flags.pushb("--static");
+    flags.pushb("--other-imports"); flags.pushb("--optimization-verbosity");
+    flags.pushb("-O0"); flags.pushb("-O1"); flags.pushb("-O2"); flags.pushb("-O3"); flags.pushb("-O4");
+    flags.pushb("-Os"); flags.pushb("-Oz"); flags.pushb("-vb"); flags.pushb("-oe"); flags.pushb("-tfs");
+    flags.pushb("-ngc"); flags.pushb("-af"); flags.pushb("-oi"); flags.pushb("-ov");
+    return cli_closest(flag, flags);
+}
+
+fnc suggest_command(cmd string) : string {
+    cmds: vec<string>;
+    cmds.pushb("compile"); cmds.pushb("run"); cmds.pushb("check"); cmds.pushb("dump");
+    cmds.pushb("init"); cmds.pushb("build"); cmds.pushb("install"); cmds.pushb("rm");
+    cmds.pushb("pkg"); cmds.pushb("update"); cmds.pushb("self-host"); cmds.pushb("dbg");
+    cmds.pushb("guide"); cmds.pushb("version"); cmds.pushb("help");
+    return cli_closest(cmd, cmds);
+}
 
 fnc main(args string[]) : int {
     if args.size < 2 {
@@ -1786,6 +2149,10 @@ fnc main(args string[]) : int {
         return 0;
     }
 
+    if cmd == "guide" || cmd == "docs" || cmd == "--guide" {
+        return cmd_guide(args);
+    }
+
     is_sh: bool = cmd.bsize > 4 && cmd[cmd.bsize - 4] == '.' && cmd[cmd.bsize - 3] == 'l' && cmd[cmd.bsize - 2] == 's' && cmd[cmd.bsize - 1] == 'h';
 
     if cmd == "compile" || cmd == "dump" || cmd == "check" || is_sh {
@@ -1808,6 +2175,7 @@ fnc main(args string[]) : int {
         verbose: bool = false;
         warn_err: bool = false;
         tfs: bool = false;
+        agck: bool = false;
         extra_dirs: vec<string>;
         extra_libs: vec<string>;
         target_name: string = "";
@@ -1857,6 +2225,11 @@ fnc main(args string[]) : int {
                 i = i + 1;
                 continue;
             }
+            if arg == "--aggresive-checker" || arg == "--aggressive-checker" || arg == "-agck" {
+                agck = true;
+                i = i + 1;
+                continue;
+            }
             if arg == "--verbose" || arg == "-vb" {
                 verbose = true;
                 i = i + 1;
@@ -1876,7 +2249,7 @@ fnc main(args string[]) : int {
             if arg == "-Oz" { opt_level = "z"; i = i + 1; continue; }
             if arg == "--other-imports" || arg == "-oi" {
                 if i + 1 < args.size {
-                    extra_dirs.pushb(xout("realpath -m " + args[i + 1]));
+                    extra_dirs.pushb(xout("realpath -m " + Path.shq(args[i + 1])));
                     i = i + 2;
                     continue;
                 }
@@ -1958,6 +2331,12 @@ fnc main(args string[]) : int {
             }
             if arg.bsize > 0 && arg[0] == '-' {
                 show("info: ignoring unknown option '", arg, "'");
+                fsug: string = suggest_flag(arg);
+                if fsug.bsize > 0 {
+                    show("  help: Did you mean '", fsug, "'?");
+                } else {
+                    show("  help: Run `leash help compile` to see supported options.");
+                }
                 i = i + 1;
                 continue;
             }
@@ -2000,6 +2379,7 @@ fnc main(args string[]) : int {
         driver: CompilerDriver = CompilerDriver.make();
         driver.self_path = args[0];
         driver.treat_from_safe = tfs;
+        driver.aggressive_check = agck;
         driver.emit_arena_only = arena_emit_f;
         foreach _, d in<vector> extra_dirs { driver.add_import_dir(d); }
         return driver.compile_file(input_file, output_file, emit_llvm, false, "",
@@ -2049,6 +2429,10 @@ fnc main(args string[]) : int {
     }
 
     show("error: unknown command '", cmd, "'");
-    print_usage();
+    csug: string = suggest_command(cmd);
+    if csug.bsize > 0 {
+        show("  help: Did you mean '", csug, "'?");
+    }
+    show("  help: Run `leash --help` for commands, or `leash guide --list` for built-in language docs.");
     return 1;
 }

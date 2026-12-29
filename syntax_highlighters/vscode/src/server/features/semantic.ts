@@ -48,6 +48,10 @@ const READONLY_MOD = 2;
 const STATIC_MOD = 4;
 const LIB_MOD = 8;
 
+const KEYWORD_SET = new Set(KEYWORDS);
+const BUILTIN_TYPE_SET = new Set(BUILTIN_TYPES);
+const BUILTIN_FUNC_SET = new Set(BUILTIN_FUNCTIONS);
+
 export function semanticTokensHandler(index: WorkspaceIndex, uri: string): SemanticTokens {
     const model = index.getModel(uri);
     const builder = new SemanticTokensBuilder();
@@ -105,17 +109,17 @@ export function semanticTokensHandler(index: WorkspaceIndex, uri: string): Seman
                     typeIdx = NS_IDX;
                     break;
                 }
-                if (KEYWORDS.includes(text)) {
+                if (KEYWORD_SET.has(text)) {
                     typeIdx = KEYWORD_IDX;
                     if (text === 'true' || text === 'false' || text === 'null' || text === 'nil') mods |= READONLY_MOD;
                     break;
                 }
-                if (BUILTIN_TYPES.includes(text)) {
+                if (BUILTIN_TYPE_SET.has(text) && prev?.text !== '.') {
                     typeIdx = TYPE_IDX;
                     mods |= LIB_MOD;
                     break;
                 }
-                if (BUILTIN_FUNCTIONS.includes(text) && next?.text === '(') {
+                if (BUILTIN_FUNC_SET.has(text) && next?.text === '(') {
                     typeIdx = FUNC_IDX;
                     mods |= LIB_MOD;
                     break;

@@ -107,7 +107,7 @@
             "patterns": [
                 {
                     "name": "keyword.control.leash",
-                    "match": "\\b(return|if|else|unless|also|alsou|while|with|for|do|foreach|loop|in|stop|skip|continue|empty|ignore|switch|case|default|defer|throw|works|otherwise|spawn|async|await)\\b"
+                    "match": "\\b(return|if|else|unless|also|alsou|while|with|for|do|foreach|loop|in|stop|skip|continue|empty|ignore|switch|case|default|defer|throw|works|otherwise|spawn|await)\\b"
                 },
                 {
                     "name": "keyword.declaration.leash",
@@ -127,11 +127,11 @@
                 },
                 {
                     "name": "support.type.generic.leash",
-                    "match": "\\b(array|vec|vector|hash|pointer|matrix)<[a-zA-Z0-9_,\\. ]+>"
+                    "match": "\\b(array|vec|vector|hash|pointer|nonil|matrix|future)<(?:[a-zA-Z0-9_,\\.\\s*&]|<[^<>]*>)+>"
                 },
                 {
                     "name": "support.type.leash",
-                    "match": "\\b(int|uint|float|bool|string|char|void|array|vec|vector|hash|pointer|matrix)\\b"
+                    "match": "\\b(int|uint|float|bool|string|char|void|array|vec|vector|hash|pointer|nonil|matrix|future)\\b"
                 },
                 {
                     "name": "entity.name.type.restricted.leash",
@@ -143,7 +143,7 @@
                 },
                 {
                     "name": "keyword.operator.pointer.leash",
-                    "match": "[*&](?=[a-zA-Z_])"
+                    "match": "[*&!](?=[a-zA-Z_])"
                 }
             ]
         },
@@ -151,7 +151,7 @@
             "patterns": [
                 {
                     "name": "support.function.builtin.leash",
-                    "match": "\\b(show|showb|get|keyget|getint|getfloat|getstruct|set|toint|tofloat|tounion|scast|tostring|cstr|lstr|normescape|sizeof|typeof|size|cur|name|pushb|popb|pushf|popf|insert|insertv|inserta|clear|remove|extend|extendv|isin|rand|randf|seed|choose|wait|timepass|exit|exec|gc_collect|gc_stats|print|println|panic|assert|inttobytes|bytestoint|floattobytes|bytestofloat|getKey|getkey|keys|values|push|pop|front|back|malloc|calloc|realloc|free|atoi|atol|atoll|strtol|strtoul|strtof|strtod|abs|labs|abort|atexit|getenv|qsort|bsearch|printf|sprintf|snprintf|fprintf|scanf|fscanf|sscanf|fopen|fclose|fread|fwrite|fgets|fputs|fgetc|fputc|ungetc|fseek|ftell|rewind|rename|remove|fflush|feof|perror|puts|getchar|putchar|tmpfile|setbuf|setvbuf|popen|pclose|fileno|strlen|strcpy|strncpy|strcat|strncat|strcmp|strncmp|strcasecmp|strchr|strrchr|strstr|strtok|strdup|memcpy|memmove|memset|memcmp|memchr|strpbrk|strspn|strcspn|isalnum|isalpha|iscntrl|isdigit|isgraph|islower|isprint|ispunct|isspace|isupper|isxdigit|tolower|toupper|sqrt|cbrt|fabs|ceil|floor|round|trunc|exp|log|log10|sin|cos|tan|asin|acos|atan|sinh|cosh|tanh|pow|atan2|fmod|clock|difftime|time|mktime|localtime|gmtime|asctime|ctime|panic|assert|swap|min|max|clamp|len|trim|split|join|replace|contains|startswith|endswith|upper|lower|substr|find|parseint|parsefloat|tobool|tochar|isnum|println|print)\\b"
+                    "match": "\\b(show|showb|get|keyget|getint|getfloat|getstruct|set|toint|tofloat|tounion|scast|tostring|cstr|lstr|normescape|sizeof|typeof|size|bsize|start|end|cur|name|pushb|popb|pushf|popf|insert|insertv|inserta|clear|remove|extend|extendv|isin|rand|randf|seed|choose|wait|timepass|exit|exec|gc_collect|gc_stats|print|println|panic|assert|inttobytes|bytestoint|floattobytes|bytestofloat|getKey|getkey|keys|values|push|pop|front|back|malloc|calloc|realloc|free|atoi|atol|atoll|strtol|strtoul|strtof|strtod|abs|labs|abort|atexit|getenv|qsort|bsearch|printf|sprintf|snprintf|fprintf|scanf|fscanf|sscanf|fopen|fclose|fread|fwrite|fgets|fputs|fgetc|fputc|ungetc|fseek|ftell|rewind|rename|fflush|feof|perror|puts|getchar|putchar|tmpfile|setbuf|setvbuf|popen|pclose|fileno|strlen|strcpy|strncpy|strcat|strncat|strcmp|strncmp|strcasecmp|strchr|strrchr|strstr|strtok|strdup|memcpy|memmove|memset|memcmp|memchr|strpbrk|strspn|strcspn|isalnum|isalpha|iscntrl|isdigit|isgraph|islower|isprint|ispunct|isspace|isupper|isxdigit|tolower|toupper|sqrt|cbrt|fabs|ceil|floor|round|trunc|exp|log|log10|sin|cos|tan|asin|acos|atan|sinh|cosh|tanh|pow|atan2|fmod|clock|difftime|time|mktime|localtime|gmtime|asctime|ctime|swap|min|max|clamp|len|trim|split|join|replace|contains|startswith|endswith|upper|lower|substr|find|parseint|parsefloat|tobool|tochar|isnum)\\b"
                 }
             ]
         },
@@ -187,7 +187,7 @@
                 },
                 {
                     "name": "constant.numeric.float.leash",
-                    "match": "(?<![\\w.])[\\d]*\\.\\d+(?:[eE][+-]?\\d+)?|\\b\\d+(?:\\.\\d*)?[eE][+-]?\\d+"
+                    "match": "(?<![\\w.])[\\d_]*\\.\\d(?:_?\\d)*(?:[eE][+-]?\\d+)?|\\b\\d(?:_?\\d)*(?:\\.(?:\\d(?:_?\\d)*)?)?[eE][+-]?\\d+|\\b\\d(?:_?\\d)*\\.\\d(?:_?\\d)*"
                 },
                 {
                     "name": "constant.numeric.decimal.leash",

@@ -46,6 +46,8 @@
 #include <stdint.h>
 #include <setjmp.h>
 #include <time.h>
+#include <errno.h>
+#include <ctype.h>
 
 #include "gc.h"
 #if defined(__linux__) && defined(__GLIBC__)
@@ -103,6 +105,84 @@
 #else
 #define LEASH_TLS __thread
 #endif
+
+/* ---- shared cold runtime diagnostic helpers + fast 2-digit formatter ---- */
+#if defined(__GNUC__) || defined(__clang__)
+#  define LSH_COLD_NORETURN __attribute__((cold, noreturn))
+#else
+#  define LSH_COLD_NORETURN
+#endif
+
+LSH_COLD_NORETURN void leash_rt_oob(const char* msg, int64_t idx, int64_t size) {
+    fflush(stdout);
+    const char* m = msg ? msg : "Runtime error: index out of bounds";
+    if (size <= 0) {
+        fprintf(stderr, "%s (index %lld, size %lld; empty).\n",
+                m, (long long)idx, (long long)size);
+    } else {
+        fprintf(stderr, "%s (index %lld, size %lld; valid: 0..%lld or -%lld..-1).\n",
+                m, (long long)idx, (long long)size,
+                (long long)(size - 1), (long long)size);
+    }
+    exit(1);
+}
+
+LSH_COLD_NORETURN void leash_rt_div_err(int64_t is_zero) {
+    fflush(stdout);
+    fprintf(stderr, "Runtime error: division by zero or integer overflow in division (%s).\n",
+            is_zero ? "divisor is 0" : "signed MIN / -1 overflow");
+    exit(1);
+}
+
+LSH_COLD_NORETURN void leash_rt_nil_err(const char* what) {
+    fflush(stdout);
+    fprintf(stderr, "Runtime error: unexpected nil value (%s).\n",
+            what ? what : "nil cannot be used here");
+    exit(1);
+}
+
+static const char LSH_DEC2[201] =
+    "0001020304050607080910111213141516171819"
+    "2021222324252627282930313233343536373839"
+    "4041424344454647484950515253545556575859"
+    "6061626364656667686970717273747576777879"
+    "8081828384858687888990919293949596979899";
+
+static inline int lsh_digits_u64(uint64_t v) {
+    if (v < 10ULL) return 1;
+    if (v < 100ULL) return 2;
+    if (v < 1000ULL) return 3;
+    if (v < 10000ULL) return 4;
+    int d = 4;
+    v /= 10000ULL;
+    while (v >= 10000ULL) { d += 4; v /= 10000ULL; }
+    if (v >= 1000ULL) return d + 4;
+    if (v >= 100ULL) return d + 3;
+    if (v >= 10ULL) return d + 2;
+    return d + 1;
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static void lsh_write_u64(char* end, uint64_t u) {
+    while (u >= 100ULL) {
+        uint64_t q = u / 100ULL;
+        unsigned r = (unsigned)((u - q * 100ULL) * 2ULL);
+        end -= 2;
+        end[0] = LSH_DEC2[r];
+        end[1] = LSH_DEC2[r + 1];
+        u = q;
+    }
+    if (u >= 10ULL) {
+        unsigned r = (unsigned)(u * 2ULL);
+        end -= 2;
+        end[0] = LSH_DEC2[r];
+        end[1] = LSH_DEC2[r + 1];
+    } else {
+        end[-1] = (char)('0' + u);
+    }
+}
 
 /* ---- showb output-buffer mutex ---------------------------------------
    The module-level showb globals (_leash_showb_buffer/_size/_cap) are
@@ -721,7 +801,13 @@ int leasharena_handle_selftest(void) {
     return 0;
 }
 #endif /* LEASH_ARENA */
-static ARENA_TLS arena_handle arena_str_intern[ARENA_INTERN_N];
+static ARENA_TLS arena_handle* arena_str_intern;
+static inline arena_handle* ar_intern_table(void) {
+    if (!arena_str_intern) {
+        arena_str_intern = (arena_handle*)calloc(ARENA_INTERN_N, sizeof(arena_handle));
+    }
+    return arena_str_intern;
+}
 
 
 
@@ -738,30 +824,48 @@ static ARENA_TLS uint32_t* ar_istr_len; /* indexed by intern slot */
  * generation-validating handle to it. The handle owns the stable address
  * in ah_slots; compaction/intern lookups validate through ah_ptr(). */
 static arena_handle ar_istr_put(const char* s, size_t len) {
+    if (len >= AR_ISTR_CHUNK || len > UINT32_MAX) return AH_NULL;
     arena_handle h = ah_alloc_slot();
     if (h == AH_NULL) return AH_NULL;
-    if (!ar_istr_len) ar_istr_len=(uint32_t*)calloc(ARENA_INTERN_N,sizeof(uint32_t));
-    if (!ar_istr_chunks || ar_istr_off + len + 1 > AR_ISTR_CHUNK) {
-        if (ar_istr_nchunk==ar_istr_chunk_cap) {
-            size_t nc=ar_istr_chunk_cap?ar_istr_chunk_cap*2:8;
-            char** nn=(char**)realloc(ar_istr_chunks,nc*sizeof(*nn));
-            if(!nn)return AH_NULL; ar_istr_chunks=nn; ar_istr_chunk_cap=nc;
-        }
-        ar_istr_chunks[ar_istr_nchunk]=(char*)malloc(AR_ISTR_CHUNK);
-        if(!ar_istr_chunks[ar_istr_nchunk])return AH_NULL;
-        ar_istr_nchunk++; ar_istr_off=0;
+    if (!ar_istr_len) {
+        ar_istr_len = (uint32_t*)calloc(ARENA_INTERN_N, sizeof(uint32_t));
     }
-    char* d=ar_istr_chunks[ar_istr_nchunk-1]+ar_istr_off;
-    if(len)memcpy(d,s,len); d[len]='\0'; ar_istr_off+=len+1;
-    arena_handle_slot* hs=&ah_slots[h & AH_IDX_MASK];
-    hs->data=d; hs->len=(uint32_t)len;
+    if (!ar_istr_chunks || ar_istr_off > AR_ISTR_CHUNK - (len + 1)) {
+        if (ar_istr_nchunk == ar_istr_chunk_cap) {
+            size_t nc = ar_istr_chunk_cap ? ar_istr_chunk_cap * 2 : 8;
+            char** nn = (char**)realloc(ar_istr_chunks, nc * sizeof(*nn));
+            if (!nn) return AH_NULL;
+            ar_istr_chunks = nn;
+            ar_istr_chunk_cap = nc;
+        }
+        ar_istr_chunks[ar_istr_nchunk] = (char*)malloc(AR_ISTR_CHUNK);
+        if (!ar_istr_chunks[ar_istr_nchunk]) return AH_NULL;
+        ar_istr_nchunk++;
+        ar_istr_off = 0;
+    }
+    char* d = ar_istr_chunks[ar_istr_nchunk - 1] + ar_istr_off;
+    if (len) memcpy(d, s, len);
+    d[len] = '\0';
+    ar_istr_off += len + 1;
+    arena_handle_slot* hs = &ah_slots[h & AH_IDX_MASK];
+    hs->data = d;
+    hs->len = (uint32_t)len;
     return h;
 }
 
 static uint64_t ar_str_hash_bytes(const char* s, size_t n) {
-    uint64_t h = 1469598103934665603ULL;
-    for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; }
-    return h;
+    uint64_t h = 1469598103934665603ULL ^ (uint64_t)n;
+    while (n >= 8) {
+        uint64_t w;
+        memcpy(&w, s, 8);
+        h = (h ^ w) * 0x517cc1b727220a95ULL;
+        s += 8;
+        n -= 8;
+    }
+    while (n--) {
+        h = (h ^ (unsigned char)*s++) * 1099511628211ULL;
+    }
+    return h ^ (h >> 32);
 }
 
 /* Registered pointer-bearing global/static slots. The GC uses these as
@@ -793,15 +897,20 @@ static ARENA_TLS int ar_escape_reg_on;
  * can mark root values without scanning the C stack. */
 #define AR_LSLOT_MAX 4096
 typedef struct { void** slot; size_t depth; } ar_lslot_ent;
-static ARENA_TLS ar_lslot_ent ar_lslot[AR_LSLOT_MAX];
+static ARENA_TLS ar_lslot_ent* ar_lslot;
 static ARENA_TLS size_t ar_lslot_n;
 void leasharena_local_slot(void** slot) {
     if (!ar_escape_reg_on || !slot || ar_lslot_n >= AR_LSLOT_MAX) return;
+    if (!ar_lslot) {
+        ar_lslot = (ar_lslot_ent*)calloc(AR_LSLOT_MAX, sizeof(ar_lslot_ent));
+        if (!ar_lslot) return;
+    }
     ar_lslot[ar_lslot_n].slot = slot;
     ar_lslot[ar_lslot_n].depth = leasharena_tls_ar.cp_len;
     ar_lslot_n++;
 }
 static void ar_lslot_prune(size_t depth) {
+    if (!ar_lslot || ar_lslot_n == 0) return;
     size_t w = 0;
     for (size_t i = 0; i < ar_lslot_n; i++)
         if (ar_lslot[i].depth <= depth) ar_lslot[w++] = ar_lslot[i];
@@ -820,7 +929,7 @@ static void ar_etrace_bounds(void);
  * source) gives stable exact roots. Bounded + opt-in. */
 #define AR_VROOT_MAX 16384
 typedef struct { void* val; const ar_te* tree; int32_t node; } ar_vroot_ent;
-static ARENA_TLS ar_vroot_ent ar_vroot[AR_VROOT_MAX];
+static ARENA_TLS ar_vroot_ent* ar_vroot;
 static ARENA_TLS size_t ar_vroot_n;
 void* leasharena_root_store_string_impl(void** slot, void* val);
 void* leasharena_root_store_vec_typed_impl(void** slot, void* val, const ar_te* tree, int32_t node);
@@ -830,10 +939,14 @@ void* leasharena_root_store_hash_typed_impl(void** slot, void* val, const ar_te*
  * its address is stable for the whole program. Such slots are exact roots. */
 #define AR_RSLOT_MAX 16384
 typedef struct { void** slot; const ar_te* tree; int32_t node; } ar_rslot_ent;
-static ARENA_TLS ar_rslot_ent ar_rslot[AR_RSLOT_MAX];
+static ARENA_TLS ar_rslot_ent* ar_rslot;
 static ARENA_TLS size_t ar_rslot_n;
 static void ar_rslot_add(void** slot, const ar_te* tree, int32_t node) {
     if (!ar_escape_reg_on || !slot) return;
+    if (!ar_rslot) {
+        ar_rslot = (ar_rslot_ent*)calloc(AR_RSLOT_MAX, sizeof(ar_rslot_ent));
+        if (!ar_rslot) return;
+    }
     arena_block_ent* se = ar_btab_find_any((const void*)slot);
     if (!se || se->st != &tls_root) return;
     for (size_t i=0;i<ar_rslot_n;i++) if (ar_rslot[i].slot==slot) {
@@ -847,6 +960,10 @@ static void ar_rslot_add(void** slot, const ar_te* tree, int32_t node) {
 }
 static void ar_vroot_add(void* v, const ar_te* tree, int32_t node) {
     if (!ar_escape_reg_on || !v) return;
+    if (!ar_vroot) {
+        ar_vroot = (ar_vroot_ent*)calloc(AR_VROOT_MAX, sizeof(ar_vroot_ent));
+        if (!ar_vroot) return;
+    }
     /* Only values actually in the root arena: compact-stack strings are
      * not root blocks and would crowd out real roots in the bounded table. */
     { arena_block_ent* ve = ar_btab_find_any(v);
@@ -1678,7 +1795,7 @@ void leash_gc_init(void) {
      * memset cost on scope exit/reset (e.g. for peak-speed runs where
      * lifetime correctness is already established). */
     {
-        for (size_t i=0;i<ARENA_INTERN_N;i++) arena_str_intern[i]=AH_NULL;
+        /* arena_str_intern and trace tables are lazily allocated on first use. */
         { const char* t=getenv("LEASH_ARENA_TRACE_ROOTS"); ar_escape_reg_on=(t&&t[0]!='0')?1:0; if(ar_escape_reg_on) ar_etrace_bounds(); }
         { const char* sn = getenv("LEASH_ARENA_ESCAPE_SNAPSHOT"); ar_snapshot_on = (!sn || sn[0] != '0'); }
         const char* p = getenv("LEASH_ARENA_POISON");
@@ -1722,6 +1839,10 @@ void leash_gc_shutdown(void) {
     for (size_t i=0;i<ar_istr_nchunk;i++) free(ar_istr_chunks[i]);
     free(ar_istr_chunks); ar_istr_chunks=NULL; ar_istr_nchunk=ar_istr_chunk_cap=ar_istr_off=0;
     free(ar_istr_len); ar_istr_len=NULL;
+    free(arena_str_intern); arena_str_intern=NULL;
+    free(ar_lslot); ar_lslot=NULL; ar_lslot_n=0;
+    free(ar_vroot); ar_vroot=NULL; ar_vroot_n=0;
+    free(ar_rslot); ar_rslot=NULL; ar_rslot_n=0;
     for (size_t i = 0; i < AR_SNAP_N; i++) { free(ar_snaps[i].bytes); ar_snaps[i].bytes = NULL; ar_snaps[i].base = ar_snaps[i].end = NULL; ar_snaps[i].cap = 0; }
     free(arena_block_tab);
     arena_block_tab = NULL;
@@ -1774,7 +1895,11 @@ static AR_NOINLINE void* ar_checked_slow(void* p, ar_checked_ent* ce) {
     ce->depth = leasharena_tls_ar.cp_len;
     return p;
 invalid:
-    fprintf(stderr, "Leash arena: invalid container pointer %p at access\n", p);
+    fflush(stdout);
+    fprintf(stderr, "Leash arena: invalid container pointer %p at access\n"
+                    "  why: The pointer does not point to a live, tagged arena allocation header.\n"
+                    "  help: This usually means a stale, uninitialized, or interior container pointer.\n"
+                    "        Re-run with LEASH_ARENA_TRACE_ROOTS=1 to trace escaping roots, or try --gc.\n", p);
     abort();
 }
 
@@ -1866,7 +1991,11 @@ void* leasharena_handle_require(uint32_t h) {
     if (h == AH_NULL) return NULL;
     void* p = ah_container_ptr(h);
     if (!p) {
-        fprintf(stderr, "Leash arena: stale container handle %u at access\n", h);
+        fflush(stdout);
+        fprintf(stderr, "Leash arena: stale container handle %u at access\n"
+                        "  why: The container's arena frame was reclaimed or its handle generation expired.\n"
+                        "  help: Avoid holding references to a frame-local vec/hash past its scope.\n"
+                        "        Re-run with LEASH_ARENA_TRACE_ROOTS=1 to inspect lifetimes, or compile with --gc.\n", h);
         abort();
     }
     return p;
@@ -2634,18 +2763,11 @@ char* leash_str_concat_ex(const char* s1, const char* s2) {
 
 /* Fast decimal helpers (match GC mode). */
 static int _ar_int_digits_i64(int64_t v) {
-    if (v == 0) return 1;
-    int neg = v < 0;
-    uint64_t u = neg ? (uint64_t)(-(v + 1)) + 1 : (uint64_t)v;
-    int d = neg ? 1 : 0;
-    while (u) { d++; u /= 10; }
-    return d;
+    if (v >= 0) return lsh_digits_u64((uint64_t)v);
+    return 1 + lsh_digits_u64((uint64_t)(-(v + 1)) + 1);
 }
 static int _ar_uint_digits(uint64_t v) {
-    if (v == 0) return 1;
-    int d = 0;
-    while (v) { d++; v /= 10; }
-    return d;
+    return lsh_digits_u64(v);
 }
 
 char* leash_str_append_int(char* s, int64_t v, int is_uint) {
@@ -2653,23 +2775,17 @@ char* leash_str_append_int(char* s, int64_t v, int is_uint) {
     int d;
     if (is_uint) {
         uint64_t u = (uint64_t)v;
-        d = _ar_uint_digits(u);
-        if (u == 0) { buf[0] = '0'; buf[1] = '\0'; }
-        else {
-            int pos = d;
-            buf[pos] = '\0';
-            while (u) { buf[--pos] = (char)('0' + (u % 10)); u /= 10; }
-        }
+        d = lsh_digits_u64(u);
+        buf[d] = '\0';
+        lsh_write_u64(buf + d, u);
     } else {
         d = _ar_int_digits_i64(v);
-        if (v == 0) { buf[0] = '0'; buf[1] = '\0'; }
-        else {
-            int neg = v < 0;
-            uint64_t u = neg ? (uint64_t)(-(v + 1)) + 1 : (uint64_t)v;
-            int pos = d;
-            buf[pos] = '\0';
-            if (neg) { buf[0] = '-'; pos = d; }
-            while (u) { buf[--pos] = (char)('0' + (u % 10)); u /= 10; }
+        buf[d] = '\0';
+        if (v < 0) {
+            buf[0] = '-';
+            lsh_write_u64(buf + d, (uint64_t)(-(v + 1)) + 1);
+        } else {
+            lsh_write_u64(buf + d, (uint64_t)v);
         }
     }
     if (d > 0 && !s) {
@@ -2710,26 +2826,25 @@ char* leash_str_append_char(char* s, char c) {
 char* leash_int_to_str_fast(int64_t v) {
     int d = _ar_int_digits_i64(v);
     char* out = (char*)leash_gc_alloc_string((size_t)d);
-    if (v == 0) { out[0] = '0'; out[1] = '\0'; return out; }
-    int neg = v < 0;
-    uint64_t u = neg ? (uint64_t)(-(v + 1)) + 1 : (uint64_t)v;
-    int pos = d;
-    out[pos] = '\0';
-    if (neg) { out[0] = '-'; pos = d; }
-    while (u) { out[--pos] = (char)('0' + (u % 10)); u /= 10; }
+    out[d] = '\0';
+    if (v < 0) {
+        out[0] = '-';
+        lsh_write_u64(out + d, (uint64_t)(-(v + 1)) + 1);
+    } else {
+        lsh_write_u64(out + d, (uint64_t)v);
+    }
     return out;
 }
 
 char* leash_uint_to_str_fast(uint64_t v) {
     int d = _ar_uint_digits(v);
     char* out = (char*)leash_gc_alloc_string((size_t)d);
-    if (v == 0) { out[0] = '0'; out[1] = '\0'; return out; }
-    int pos = d;
-    out[pos] = '\0';
-    while (v) { out[--pos] = (char)('0' + (v % 10)); v /= 10; }
+    out[d] = '\0';
+    lsh_write_u64(out + d, v);
     return out;
 }
 
+/* Note: leash_str_concat_int is used by interpolation / tostring chains */
 char* leash_str_concat_int(const char* s, int64_t v, int is_uint) {
     if (!s) s = "";
     size_t sl = (size_t)leash_str_bsize(s);
@@ -2739,21 +2854,12 @@ char* leash_str_concat_int(const char* s, int64_t v, int is_uint) {
     if (sl) memcpy(out, s, sl);
     char* tail = out + sl;
     if (is_uint) {
-        uint64_t u = (uint64_t)v;
-        if (u == 0) { tail[0] = '0'; }
-        else {
-            int pos = d;
-            while (u) { tail[--pos] = (char)('0' + (u % 10)); u /= 10; }
-        }
+        lsh_write_u64(tail + d, (uint64_t)v);
+    } else if (v < 0) {
+        tail[0] = '-';
+        lsh_write_u64(tail + d, (uint64_t)(-(v + 1)) + 1);
     } else {
-        if (v == 0) { tail[0] = '0'; }
-        else {
-            int neg = v < 0;
-            uint64_t u = neg ? (uint64_t)(-(v + 1)) + 1 : (uint64_t)v;
-            int pos = d;
-            if (neg) { tail[0] = '-'; pos = d; }
-            while (u) { tail[--pos] = (char)('0' + (u % 10)); u /= 10; }
-        }
+        lsh_write_u64(tail + d, (uint64_t)v);
     }
     out[tot] = '\0';
     return out;
@@ -3626,7 +3732,7 @@ static void* gc_alloc_large(size_t size, unsigned int flags, size_t alignment) {
     /* round alignment up to a power of two. The old loop capped at 2 MiB
        and silently under-satisfied anything larger. */
     size_t al = 16;
-    while (al < alignment && al < ((size_t)1 << 62)) al <<= 1;
+    while (al < alignment && al < ((size_t)1 << (sizeof(size_t) * 8 - 2))) al <<= 1;
     if (al < alignment) {
         fprintf(stderr, "Leash GC: unsupported alignment %zu\n", alignment);
         abort();
@@ -4507,40 +4613,29 @@ char* leash_str_append_char(char* s, char c) {
 
 /* Fast decimal conversion, no snprintf. Allocates exact-cap string. */
 static int _int_digits_i64(int64_t v) {
-    if (v == 0) return 1;
-    int neg = v < 0;
-    uint64_t u = neg ? (uint64_t)(-(v + 1)) + 1 : (uint64_t)v;
-    int d = neg ? 1 : 0;
-    while (u) { d++; u /= 10; }
-    return d;
+    if (v >= 0) return lsh_digits_u64((uint64_t)v);
+    return 1 + lsh_digits_u64((uint64_t)(-(v + 1)) + 1);
 }
 static int _uint_digits(uint64_t v) {
-    if (v == 0) return 1;
-    int d = 0;
-    while (v) { d++; v /= 10; }
-    return d;
+    return lsh_digits_u64(v);
 }
 char* leash_int_to_str_fast(int64_t v) {
     int d = _int_digits_i64(v);
     char* out = (char*)leash_gc_alloc_string((size_t)d);
-    if (v == 0) { out[0] = '0'; out[1] = '\0'; return out; }
-    int neg = v < 0;
-    uint64_t u = neg ? (uint64_t)(-(v + 1)) + 1 : (uint64_t)v;
-    int pos = d;
-    out[pos] = '\0';
-    if (neg) { out[0] = '-'; pos = d; }
-    else pos = d;
-    /* pos is capped at d; writing goes to pos-1 .. (neg?1:0). */
-    while (u) { out[--pos] = (char)('0' + (u % 10)); u /= 10; }
+    out[d] = '\0';
+    if (v < 0) {
+        out[0] = '-';
+        lsh_write_u64(out + d, (uint64_t)(-(v + 1)) + 1);
+    } else {
+        lsh_write_u64(out + d, (uint64_t)v);
+    }
     return out;
 }
 char* leash_uint_to_str_fast(uint64_t v) {
     int d = _uint_digits(v);
     char* out = (char*)leash_gc_alloc_string((size_t)d);
-    if (v == 0) { out[0] = '0'; out[1] = '\0'; return out; }
-    int pos = d;
-    out[pos] = '\0';
-    while (v) { out[--pos] = (char)('0' + (v % 10)); v /= 10; }
+    out[d] = '\0';
+    lsh_write_u64(out + d, v);
     return out;
 }
 char* leash_str_concat_int(const char* s, int64_t v, int is_uint) {
@@ -4553,21 +4648,12 @@ char* leash_str_concat_int(const char* s, int64_t v, int is_uint) {
     if (sl > 0) memcpy(out, s, (size_t)sl);
     char* tail = out + sl;
     if (is_uint) {
-        uint64_t u = (uint64_t)v;
-        if (u == 0) { tail[0] = '0'; }
-        else {
-            int pos = d;
-            while (u) { tail[--pos] = (char)('0' + (u % 10)); u /= 10; }
-        }
+        lsh_write_u64(tail + d, (uint64_t)v);
+    } else if (v < 0) {
+        tail[0] = '-';
+        lsh_write_u64(tail + d, (uint64_t)(-(v + 1)) + 1);
     } else {
-        if (v == 0) { tail[0] = '0'; }
-        else {
-            int neg = v < 0;
-            uint64_t u = neg ? (uint64_t)(-(v + 1)) + 1 : (uint64_t)v;
-            int pos = d;
-            if (neg) { tail[0] = '-'; pos = d; }
-            while (u) { tail[--pos] = (char)('0' + (u % 10)); u /= 10; }
-        }
+        lsh_write_u64(tail + d, (uint64_t)v);
     }
     out[tot] = '\0';
     return out;
@@ -5921,19 +6007,47 @@ void* leash_sh_stdin(void) {
     return (void*)stdin;
 }
 
+/* Thread-local error flag set by fallible scalar parsers (getint, getfloat,
+ * getstruct) so callers can test `== nil` / `!= nil` instead of mistaking a
+ * silent default 0 for valid input. */
+static LEASH_TLS int leash_sh_last_err = 0;
+
+int leash_sh_take_err(void) {
+    int e = leash_sh_last_err;
+    leash_sh_last_err = 0;
+    return e;
+}
+
 /* Numeric parsing for the `getint` / `getfloat` / `getstruct` builtins.
- * These operate on the exact string returned by leash_sh_input(), so an
- * empty or malformed line yields a typed zero instead of UB. */
+ * Strictly validates the whole line returned by leash_sh_input(): empty,
+ * EOF, non-numeric text, or range overflow sets leash_sh_last_err = 1 so
+ * Leash treats the result as `nil` instead of a silent 0. */
 int64_t leash_sh_parse_int(const char* s) {
-    if (!s) return 0;
+    if (!s) { leash_sh_last_err = 1; return 0; }
+    while (*s && isspace((unsigned char)*s)) s++;
+    if (*s == '\0') { leash_sh_last_err = 1; return 0; }
+    errno = 0;
     char* end = NULL;
     long long v = strtoll(s, &end, 10);
+    if (end == s || errno == ERANGE) { leash_sh_last_err = 1; return 0; }
+    while (*end && isspace((unsigned char)*end)) end++;
+    if (*end != '\0') { leash_sh_last_err = 1; return 0; }
+    leash_sh_last_err = 0;
     return (int64_t)v;
 }
 
 double leash_sh_parse_float(const char* s) {
-    if (!s) return 0.0;
-    return strtod(s, NULL);
+    if (!s) { leash_sh_last_err = 1; return 0.0; }
+    while (*s && isspace((unsigned char)*s)) s++;
+    if (*s == '\0') { leash_sh_last_err = 1; return 0.0; }
+    errno = 0;
+    char* end = NULL;
+    double v = strtod(s, &end);
+    if (end == s || errno == ERANGE) { leash_sh_last_err = 1; return 0.0; }
+    while (*end && isspace((unsigned char)*end)) end++;
+    if (*end != '\0') { leash_sh_last_err = 1; return 0.0; }
+    leash_sh_last_err = 0;
+    return v;
 }
 
 /* The console input helper.
@@ -5952,9 +6066,10 @@ char* leash_sh_input(const char* prompt) {
     char* buf = (char*)leash_gc_alloc_string_cap(4096, 4096);
     buf[0] = '\0';
     if (!fgets(buf, 4096, stdin)) {
-        LEASH_STR_SET_PREFIX(buf, 0);
-        return buf;
+        leash_sh_last_err = 1;
+        return NULL;
     }
+    leash_sh_last_err = 0;
     size_t len = strlen(buf);
     while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) {
         buf[--len] = '\0';
@@ -6010,18 +6125,26 @@ void leash_sh_vec_pushb(void* vec_ptr, const void* elem) {
 
 void leash_sh_vec_get(void* vec_ptr, int64_t idx, void* out) {
     LeashVec* v = (LeashVec*)vec_ptr;
-    if (!v || !v->data || idx < 0 || idx >= v->size || !out) {
-        fprintf(stderr, "Runtime error: Vector index out of bounds.\n");
+    if (!v || !out) {
+        fflush(stdout);
+        fprintf(stderr, "Runtime error: Vector index out of bounds (null vector or output buffer).\n");
         exit(1);
+    }
+    if (!v->data || idx < 0 || idx >= v->size) {
+        leash_rt_oob("Runtime error: Vector index out of bounds.", idx, v->size);
     }
     memcpy(out, lv_at(v, idx), (size_t)v->elem_size);
 }
 
 void leash_sh_vec_set(void* vec_ptr, int64_t idx, const void* elem) {
     LeashVec* v = (LeashVec*)vec_ptr;
-    if (!v || !v->data || idx < 0 || idx >= v->size || !elem) {
-        fprintf(stderr, "Runtime error: Vector index out of bounds.\n");
+    if (!v || !elem) {
+        fflush(stdout);
+        fprintf(stderr, "Runtime error: Vector index out of bounds (null vector or element pointer).\n");
         exit(1);
+    }
+    if (!v->data || idx < 0 || idx >= v->size) {
+        leash_rt_oob("Runtime error: Vector index out of bounds.", idx, v->size);
     }
     memcpy(lv_at(v, idx), elem, (size_t)v->elem_size);
 }
@@ -6031,8 +6154,7 @@ void leash_sh_vec_remove(void* vec_ptr, int64_t idx, void* out) {
     if (!v || !v->data) return;
     if (idx < 0) idx += v->size;
     if (idx < 0 || idx >= v->size) {
-        fprintf(stderr, "Runtime error: Vector remove index out of bounds.\n");
-        exit(1);
+        leash_rt_oob("Runtime error: Vector remove index out of bounds.", idx, v->size);
     }
     if (out) memcpy(out, lv_at(v, idx), (size_t)v->elem_size);
     if (idx + 1 < v->size) {
@@ -6068,10 +6190,25 @@ void leash_sh_showb_append(const char* s) {
     size_t n;
     if (!s) return;
     n = strlen(s);
-    if (leash_showb_len + n + 1 > leash_showb_cap) {
-        size_t nc = leash_showb_cap ? leash_showb_cap * 2 : 256;
-        while (nc < leash_showb_len + n + 1) nc *= 2;
-        leash_showb_buf = (char*)realloc(leash_showb_buf, nc);
+    if (n > SIZE_MAX - leash_showb_len - 1) {
+        fflush(stdout);
+        fprintf(stderr, "Runtime error: showb output buffer size overflow.\n");
+        abort();
+    }
+    size_t need = leash_showb_len + n + 1;
+    if (need > leash_showb_cap) {
+        size_t nc = leash_showb_cap ? leash_showb_cap : 256;
+        while (nc < need) {
+            if (nc > SIZE_MAX / 2) { nc = need; break; }
+            nc *= 2;
+        }
+        char* nb = (char*)realloc(leash_showb_buf, nc);
+        if (!nb) {
+            fflush(stdout);
+            fprintf(stderr, "Runtime error: out of memory growing showb output buffer (%zu bytes).\n", nc);
+            abort();
+        }
+        leash_showb_buf = nb;
         leash_showb_cap = nc;
     }
     memcpy(leash_showb_buf + leash_showb_len, s, n);
@@ -6187,7 +6324,8 @@ void leash_sh_vec_print_wide(void* vec_ptr, int64_t nbits, int64_t is_signed) {
 void leash_sh_vec_popb(void* vec_ptr, void* out) {
     LeashVec* v = (LeashVec*)vec_ptr;
     if (!v || v->size <= 0 || !out) {
-        fprintf(stderr, "Runtime error: popb called on empty vector.\n");
+        fflush(stdout);
+        fprintf(stderr, "Runtime error: popb called on empty vector (size is 0; check 'if v.size > 0' before calling popb()).\n");
         exit(1);
     }
     v->size--;
@@ -6201,26 +6339,31 @@ void leash_sh_vec_popb(void* vec_ptr, void* out) {
  * builds), but uses +50% for large buffers where tighter final capacity
  * dominates. */
 static int64_t lv_grow_cap(const LeashVec* v, int64_t need) {
+    if (need < 0) {
+        fflush(stdout);
+        fprintf(stderr, "Runtime error: vector capacity overflow.\n");
+        abort();
+    }
     int64_t nc = v->cap ? v->cap : 8;
 #ifdef LEASH_ARENA
     if (need - v->size > 8) {
         nc = need > nc ? need : nc;
-        if (v->cap > 0 && v->cap * 2 > nc) { nc = v->cap * 2; }
+        if (v->cap > 0 && v->cap <= INT64_MAX / 2 && v->cap * 2 > nc) { nc = v->cap * 2; }
     } else {
         while (nc < need) {
             if (nc < 1024) {
-                nc *= 2;
+                nc = (nc <= INT64_MAX / 2) ? nc * 2 : need;
             } else if ((size_t)need * (size_t)v->elem_size > (size_t)512 * 1024) {
-                nc += nc / 2;
+                nc = (nc <= INT64_MAX - nc / 2) ? nc + nc / 2 : need;
             } else {
-                nc *= 2;
+                nc = (nc <= INT64_MAX / 2) ? nc * 2 : need;
             }
         }
     }
 #else
     while (nc < need) {
-        if (nc < 1024) nc *= 2;
-        else nc += nc / 2;
+        if (nc < 1024) nc = (nc <= INT64_MAX / 2) ? nc * 2 : need;
+        else nc = (nc <= INT64_MAX - nc / 2) ? nc + nc / 2 : need;
     }
 #endif
     return nc;
@@ -6239,6 +6382,12 @@ static void leash_sh_vec_ensure(void* vec_ptr, int64_t need) {
     }
 #endif
     int64_t nc = lv_grow_cap(v, need);
+    if (v->elem_size > 0 && (size_t)nc > SIZE_MAX / (size_t)v->elem_size) {
+        fflush(stdout);
+        fprintf(stderr, "Runtime error: vector allocation too large (%lld elements of %lld bytes).\n",
+                (long long)nc, (long long)v->elem_size);
+        abort();
+    }
     if (v->data) {
         /* Grow via realloc: arena tip-extends when the old buffer is
          * the bump (the pushb steady state), avoiding a copy + abandon;
@@ -6267,6 +6416,12 @@ static void lv_ensure_rooted(void* vec_ptr, int64_t need) {
     LeashVec* v = (LeashVec*)vec_ptr;
     if (!v || v->cap >= need) return;
     int64_t nc = lv_grow_cap(v, need);
+    if (v->elem_size > 0 && (size_t)nc > SIZE_MAX / (size_t)v->elem_size) {
+        fflush(stdout);
+        fprintf(stderr, "Runtime error: vector allocation too large (%lld elements of %lld bytes).\n",
+                (long long)nc, (long long)v->elem_size);
+        abort();
+    }
     size_t total = (size_t)nc * (size_t)v->elem_size;
     void* nd = NULL;
 #if defined(LEASH_ARENA)
@@ -6324,6 +6479,11 @@ static void lv_ensure_rooted(void* vec_ptr, int64_t need) {
 static void lv_extend(void* vec_ptr, const void* src, int64_t len, int64_t src_elem_size, int rooted) {
     LeashVec* v = (LeashVec*)vec_ptr;
     if (!v || !src || len <= 0) return;
+    if (len > INT64_MAX - v->size) {
+        fflush(stdout);
+        fprintf(stderr, "Runtime error: vector size overflow during extend.\n");
+        abort();
+    }
     if (rooted) lv_ensure_rooted(v, v->size + len);
     else leash_sh_vec_ensure(v, v->size + len);
     if (src_elem_size == v->elem_size) {
@@ -6356,14 +6516,21 @@ static void lv_insertv(void* vec_ptr, int64_t idx, void* other_vec_ptr, int root
     LeashVec* v = (LeashVec*)vec_ptr;
     LeashVec* o = (LeashVec*)other_vec_ptr;
     if (!v || !o || o->size <= 0) return;
+    if (o->size > INT64_MAX - v->size) {
+        fflush(stdout);
+        fprintf(stderr, "Runtime error: vector size overflow during insertv/extendv.\n");
+        abort();
+    }
     if (idx < 0) idx += v->size;
     if (idx < 0) idx = 0;
     if (idx > v->size) idx = v->size;
     if (rooted) lv_ensure_rooted(v, v->size + o->size);
     else leash_sh_vec_ensure(v, v->size + o->size);
     if (v->elem_size == o->elem_size) {
-        memmove(lv_at(v, idx + o->size), lv_at(v, idx),
-                (size_t)(v->size - idx) * (size_t)v->elem_size);
+        if (idx < v->size) {
+            memmove(lv_at(v, idx + o->size), lv_at(v, idx),
+                    (size_t)(v->size - idx) * (size_t)v->elem_size);
+        }
         memcpy(lv_at(v, idx), o->data, (size_t)o->size * (size_t)o->elem_size);
     } else {
         int64_t i;
@@ -6800,8 +6967,13 @@ static void leash_sh_hash_insert(LeashHash* h, const char* key, size_t klen, uin
     if (h->count >= h->num_buckets * 3 / 4) {
         int64_t old_num = h->num_buckets;
         LeashHashNode** old_b = h->buckets;
+        if (old_num > INT64_MAX / 2 || (size_t)(old_num * 2) > SIZE_MAX / sizeof(LeashHashNode*)) {
+            fflush(stdout);
+            fprintf(stderr, "Runtime error: hash table bucket array size overflow.\n");
+            abort();
+        }
         int64_t new_num = old_num * 2;
-        LeashHashNode** new_b = (LeashHashNode**)hash_alloc(h, new_num * sizeof(LeashHashNode*));
+        LeashHashNode** new_b = (LeashHashNode**)hash_alloc(h, (size_t)new_num * sizeof(LeashHashNode*));
         if (!new_b) return;
         for (int64_t i = 0; i < old_num; i++) {
             LeashHashNode* node = old_b[i];
@@ -6823,6 +6995,11 @@ static void leash_sh_hash_insert(LeashHash* h, const char* key, size_t klen, uin
     /* Single allocation for node + key payload (key bytes follow struct).
      * The node is written in full below (key bytes, hash, value and
      * chain pointer), so the arena can skip the zero-fill. */
+    if (klen > SIZE_MAX - sizeof(LeashHashNode) - 1) {
+        fflush(stdout);
+        fprintf(stderr, "Runtime error: hash key length overflow.\n");
+        abort();
+    }
     size_t alloc_sz = sizeof(LeashHashNode) + klen + 1;
     LeashHashNode* node = (LeashHashNode*)hash_alloc_nz(h, alloc_sz);
     if (!node) return;
@@ -6924,19 +7101,14 @@ void* leash_sh_hash_getkey(void* hash_ptr, void* val) {
 
 /* Write the decimal form of v at out; returns the byte count. */
 static size_t leash_fmt_i64(char* out, int64_t v, int is_uint) {
-    size_t d = is_uint ? _ar_uint_digits((uint64_t)v) : _ar_int_digits_i64(v);
+    size_t d = (size_t)(is_uint ? _ar_uint_digits((uint64_t)v) : _ar_int_digits_i64(v));
     if (is_uint) {
-        uint64_t u = (uint64_t)v;
-        if (u == 0) { out[0] = '0'; return 1; }
-        size_t pos = d;
-        while (u) { out[--pos] = (char)('0' + (u % 10)); u /= 10; }
+        lsh_write_u64(out + d, (uint64_t)v);
+    } else if (v < 0) {
+        out[0] = '-';
+        lsh_write_u64(out + d, (uint64_t)(-(v + 1)) + 1);
     } else {
-        if (v == 0) { out[0] = '0'; return 1; }
-        int neg = v < 0;
-        uint64_t u = neg ? (uint64_t)(-(v + 1)) + 1 : (uint64_t)v;
-        size_t pos = d;
-        if (neg) { out[0] = '-'; pos = d; }
-        while (u) { out[--pos] = (char)('0' + (u % 10)); u /= 10; }
+        lsh_write_u64(out + d, (uint64_t)v);
     }
     return d;
 }
@@ -8972,12 +9144,15 @@ void leasharena_root_copy_string(void** slot) {
     char* s = (char*)*slot;
     int64_t len_i = leash_str_bsize(s);
     size_t len = len_i > 0 ? (size_t)len_i : 0;
+    arena_handle* tab = ar_intern_table();
+    if (!tab) return;
     uint64_t h = ar_str_hash_bytes(s, len);
     size_t idx = (size_t)(h & (ARENA_INTERN_N - 1));
     for (size_t probe = 0; probe < 8; probe++) {
         size_t at = (idx + probe) & (ARENA_INTERN_N - 1);
-        arena_handle ih = arena_str_intern[at];
-        if (ih == AH_NULL) break;
+        arena_handle raw = tab[at];
+        if (raw == 0) break;
+        arena_handle ih = raw - 1;
         /* Generation-validated dereference of the persistent root slot. */
         char* cand = ah_ptr(ih);
         if (!cand) continue;               /* stale generation: skip */
@@ -8990,9 +9165,9 @@ void leasharena_root_copy_string(void** slot) {
     if (ih == AH_NULL) return;
     for (size_t probe = 0; probe < 8; probe++) {
         size_t at = (idx + probe) & (ARENA_INTERN_N - 1);
-        if (arena_str_intern[at] == AH_NULL) {
-            arena_str_intern[at] = ih;
-            if(ar_istr_len)ar_istr_len[at]=(uint32_t)len;
+        if (tab[at] == 0) {
+            tab[at] = ih + 1;
+            if (ar_istr_len) ar_istr_len[at] = (uint32_t)len;
             break;
         }
     }
@@ -9007,12 +9182,15 @@ uint32_t leasharena_root_copy_string_h(void* s) {
     char* str=(char*)s;
     int64_t li=leash_str_bsize(str);
     size_t len=li>0?(size_t)li:0;
+    arena_handle* tab = ar_intern_table();
+    if (!tab) return AH_NULL;
     uint64_t h=ar_str_hash_bytes(str,len);
     size_t idx=(size_t)(h&(ARENA_INTERN_N-1));
     for (size_t probe=0;probe<8;probe++){
         size_t at=(idx+probe)&(ARENA_INTERN_N-1);
-        arena_handle ih=arena_str_intern[at];
-        if (ih==AH_NULL) break;
+        arena_handle raw=tab[at];
+        if (raw==0) break;
+        arena_handle ih=raw-1;
         char* cand=ah_ptr(ih);
         if (cand && ar_istr_len && ar_istr_len[at]==len && memcmp(cand,str,len)==0) return ih;
     }
@@ -9020,8 +9198,8 @@ uint32_t leasharena_root_copy_string_h(void* s) {
     if (ih==AH_NULL) return AH_NULL;
     for (size_t probe=0;probe<8;probe++){
         size_t at=(idx+probe)&(ARENA_INTERN_N-1);
-        if (arena_str_intern[at]==AH_NULL){
-            arena_str_intern[at]=ih;
+        if (tab[at]==0){
+            tab[at]=ih+1;
             if(ar_istr_len)ar_istr_len[at]=(uint32_t)len;
             break;
         }

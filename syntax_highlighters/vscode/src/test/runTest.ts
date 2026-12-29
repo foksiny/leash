@@ -6,7 +6,11 @@ import { spawn, spawnSync } from 'child_process';
 import { DiagnosticSeverity } from 'vscode-languageserver';
 import { buildCheckArgs, DiagnosticsRunner } from '../server/diagnostics';
 import { parseDocument } from '../server/parser';
-import { BUILTIN_FUNCTIONS } from '../server/builtins';
+import { BUILTIN_FUNCTIONS, BUILTIN_TYPES, KEYWORDS, inferLiteralType, getBuiltinMembers } from '../server/builtins';
+import { codeActionsHandler } from '../server/features/codeactions';
+import { hoverHandler } from '../server/features/hover';
+import { semanticTokensHandler } from '../server/features/semantic';
+import { WorkspaceIndex } from '../server/index';
 
 const runner = new DiagnosticsRunner(() => undefined, () => ({} as never));
 const extract = (out: string) =>
@@ -124,6 +128,61 @@ check('new builtins are advertised', () => {
     assert.ok(BUILTIN_FUNCTIONS.some(b => b.startsWith('getint')));
     assert.ok(BUILTIN_FUNCTIONS.some(b => b.startsWith('getfloat')));
     assert.ok(BUILTIN_FUNCTIONS.some(b => b.startsWith('getstruct')));
+    assert.ok(KEYWORDS.includes('skip'));
+    assert.ok(KEYWORDS.includes('import'));
+    assert.ok(BUILTIN_TYPES.includes('future'));
+    assert.ok(getBuiltinMembers('string').some(m => m.name === 'bsize' && m.kind === 'field'));
+});
+
+check('parse error inline location and multiline example are preserved', () => {
+    const p = extract([
+        "parse error: expected ')' after typeof argument at line 6:33 (got + '+')",
+        '  example: fnc main() {',
+        '             show("hello");',
+        '           }'
+    ].join('\n') + '\n');
+    assert.strictEqual(p.length, 1);
+    assert.strictEqual(p[0].severity, DiagnosticSeverity.Error);
+    assert.strictEqual(p[0].line, 6);
+    assert.strictEqual(p[0].col, 33);
+    assert.ok(p[0].message.includes('show("hello");'), p[0].message);
+});
+
+check('inferLiteralType handles chars, octal, separators, and scientific floats', () => {
+    assert.strictEqual(inferLiteralType("'a'"), 'char');
+    assert.strictEqual(inferLiteralType("'''multi'''"), 'string');
+    assert.strictEqual(inferLiteralType('0o755'), 'int');
+    assert.strictEqual(inferLiteralType('1_000_000'), 'int');
+    assert.strictEqual(inferLiteralType('1.5e-3'), 'float');
+    assert.strictEqual(inferLiteralType('0x1.8p2'), 'float');
+});
+
+check('Did you mean quick fix replaces typo token', () => {
+    const src = 'fnc main() {\n    shwo("hi");\n}\n';
+    const actions = codeActionsHandler(
+        'file:///t.lsh',
+        { start: { line: 1, character: 4 }, end: { line: 1, character: 8 } },
+        {
+            diagnostics: [{
+                severity: DiagnosticSeverity.Error,
+                range: { start: { line: 1, character: 4 }, end: { line: 1, character: 8 } },
+                message: "Undefined function: 'shwo'\n  help: Did you mean 'show'?"
+            }]
+        },
+        src
+    );
+    assert.ok(actions.some(a => a.title.includes("Replace 'shwo' with 'show'")), JSON.stringify(actions));
+});
+
+check('hover on keyword never renders [object Object] and semantic tokens work', () => {
+    const idx = new WorkspaceIndex();
+    const uri = 'file:///hover_test.lsh';
+    idx.upsert(uri, 'fnc main() : void {\n    x: int = 1;\n    show(x);\n}\n', 1);
+    const hv = hoverHandler(idx, uri, { line: 0, character: 1 });
+    assert.ok(hv && typeof hv.contents === 'object' && 'value' in hv.contents);
+    assert.ok(!hv.contents.value.includes('[object Object]'), hv.contents.value);
+    const tok = semanticTokensHandler(idx, uri);
+    assert.ok(tok.data.length > 0);
 });
 
 
